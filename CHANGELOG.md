@@ -3,6 +3,85 @@
 Versions are `0.x` until the roadmap's 1.0 criteria are met (see
 `ROADMAP_STATUS_UPDATED.md`). Newest first.
 
+## v0.022.0 - 2026-11-26
+
+Everything that was still open from the review: the remaining packages audited, language-level bugs
+found on the way fixed, file locking, rollback protection for the signed registry, and `ftp`, `smtp` and
+`ssh_client` made real (tested against real FTP, FTPS, SMTP and SSH servers). Requires v0.021.0.
+
+### Language / VM (these affect every program)
+- **Arithmetic and comparison operators did not check operand types.** `-  *  /  %`, unary `-` and
+  `< <= > >=` read the number field of any value, so a string, bool, nil or array was treated as a
+  number made of its pointer bits: `"a" - "b"` gave -1.5e-322, `5 / "x"` gave `inf`, `true < 3` and
+  `[1] < [2]` gave `true`. They are now runtime errors. Strings can be ordered with `< <= > >=`
+  (byte-wise, lexicographic): before, `"b" < "a"` depended on where the strings happened to sit in
+  memory, which also made sorting strings random.
+- **Map literals were built backwards in the VM**: `{"a": 1, "b": 2}` had keys `[b, a]` and `json_encode`
+  wrote `b` first; a duplicate key kept its FIRST value in the VM but its last in the interpreter. Literals
+  now keep source order and the last duplicate wins, as everywhere else.
+- **`x = push(x, v)` was O(n)** (a full copy per call: 40,000 pushes took 12 s; 400,000 never finished).
+  The compiler now recognises that statement and appends in place when the variable is the array's only
+  holder (checked at run time), otherwise it copies as before, so aliases are never affected. 40,000 pushes:
+  0.02 s. Every package that builds arrays in a loop got faster.
+- **`test_run` returned `false` but the process still exited 0**, so CI could not see a failing assertion in
+  a standalone test file. It now exits 1 (`run_all.kh` aggregates and is unaffected).
+- New builtins: `file_lock(path [, timeout_ms])` / `file_unlock(path)`, `base64_encode(text)`, and the libm
+  trig natives `_sin _cos _tan _asin _acos _atan _atan2` used by `math`.
+
+### Packages audited and fixed (all reproduced live first)
+- `math`: asin/acos/atan/atan2 were truncated Taylor series, up to 10% wrong (`atan(1)` = 0.8046,
+  `asin(1)` = 1.40); `_norm_angle` looped forever on huge angles; `math_range(a, b, 0)` was an infinite loop
+  that ate all memory; `math_factorial(-1)` = 1, `(5.5)` nonsense, big n recursed to a stack overflow;
+  `math_is_prime(2.5)` was true; `asin(2)` was silently clamped; `vec3_project` onto zero, `remap` with an
+  empty range crashed. All fixed (libm, domain checks return nil, iterative factorial, range cap).
+- `validation`: `is_email` accepted `"a b@c.d"`, `"@x.y"`, `"a@."`, `"<script>@x.y"`; `is_numeric` accepted
+  `"1,5"`, `"nan"`, `"inf"`, `"0x10"`, `"1 2"`. Both are strict now (and `is_email` does not trim). The
+  package also defined a global `trim()` that shadowed the built-in program-wide (spaces only), changing how
+  webi parsed headers; removed.
+- `argparse`: `--key=value` was unsupported, an option swallowed the next option as its value, unknown
+  options were stored as real ones, positionals were dropped, `--` produced an empty key. Fixed; the result
+  has `_args` and `_errors`.
+- `strings`: multi-character pad overshot the width, huge `str_repeat` exhausted memory, and the package
+  redefined the built-in `str_replace` (O(n^2), program-wide).
+- `collections`: `sort` was an O(n^2) insertion sort (and ordered strings wrongly because of the VM bug above);
+  now a stable merge sort. `sort_by` called the key function O(n^2) times; `unique` was O(n^2); `chunk(0)`.
+- `events`: the history grew without bound (one record per emit: a game loop leaked memory) - capped
+  (default 1000); `ev_off` left `once` listeners behind.
+- `datetime`: `dt_timer_ms` on a running timer crashed; `dt_human` of a negative number. `nlp`: tokenizer
+  ignored tabs/newlines. `nn`: `accuracy` read past a shorter target. `morgos`: the request log printed
+  attacker-controlled paths raw (log forging) - escaped.
+- `kbrain` and `quant` are in v0.020.0; `webi`, `vision`, `ocr`, `postman`, `colors` and `tensor` were
+  reviewed or covered by earlier hardening and the existing suites, with no new defects found.
+
+### Concurrency
+- `json_db.db_transaction(path, fn)`, `orm_create` and `fs_append` now hold a lock file around their
+  read-modify-write: 6 processes x 25 updates lose nothing (it lost updates before). Stale locks of dead
+  processes are broken; `file_unlock` never frees someone else's lock. `jdb_*` and `sql_*` names were added so
+  the `json_db` and `sqlite` packages can be imported together without their `db_*` names replacing each other.
+- `csv_write_opts(..., {"columns": [...]})` picks and orders the columns.
+
+### Signed registry: rollback protection
+- The `.sig` file is now `<serial> <signature>`; the serial (Unix time by default) is signed too. `kh`
+  remembers the highest serial it has accepted per key and refuses a genuinely signed but OLDER registry.
+  Still inactive until you configure a key (docs/SIGNING.md). Format changed from v0.021.0 (never released).
+
+### ftp, smtp, ssh_client are real
+- `ftp` (FTP, FTPS, SFTP), `smtp` and `ssh_client` run `curl` / the system `ssh` (no shell, secrets on stdin,
+  never on the command line). Defaults: TLS required (a server without it is refused), certificates always
+  verified (private CA via `ca_cert`), `ftp-skip-pasv-ip` against FTP bounce, header injection and bad
+  addresses refused (smtp), SSH host keys strictly verified and password login not supported, atomic
+  downloads, timeouts and size caps. 62 integration checks against pyftpdlib (plain and TLS) and aiosmtpd
+  (STARTTLS + AUTH) and 30 against a real sshd, all also under ASan/UBSan. The SMTP test found and fixed
+  a bug (curl's `crlf` option doubled every CR in an already-CRLF message).
+- `grpc`, `mqtt` and `webi_socket` stay experimental placeholders that fail loudly (see docs/packages.md).
+
+### Known limits
+- Windows: the new `curl`/`ssh` runner, `file_lock` and `kh` signature code compile with mingw but were NOT
+  run on Windows; test them there (`ftp`/`smtp` need `curl.exe`, `ssh_client` needs the OpenSSH client).
+- `tests/test_ocr.kh` needs a build with `OCR=1` (libtesseract); it fails on the default build, as before.
+- A password for `ftp`/`smtp` lives in a Kosh variable while the program runs; the config sent to curl is
+  wiped after use but Kosh strings are not zeroed.
+
 ## v0.021.0 - 2026-11-25
 
 Phase D: a signed package registry and a property fuzzer for the hardened packages. Requires

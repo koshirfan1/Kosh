@@ -85,6 +85,10 @@ fn count_matching(arr, pred):
     return count
 
 fn chunk(arr, size):
+    # size must be a whole number >= 1 (0 or a negative size used to return the whole array as one chunk)
+    if type(size) != "number" or size != floor(size) or size < 1:
+        print "chunk: size must be a whole number >= 1"
+        return nil
     let result = []
     let current = []
     for x in arr:
@@ -112,47 +116,93 @@ fn zip(a, b):
 # < and > operators don't support strings yet, so this works on numbers
 # only. To sort other things, use sort_by with a function that returns a
 # number (see below).
-fn sort(arr):
-    let result = []
-    for x in arr:
-        result = push(result, x)
-    let n = len(result)
-    let i = 1
-    while i < n:
-        let key = result[i]
-        let j = i - 1
-        while j >= 0:
-            if result[j] > key:
-                result[j + 1] = result[j]
-                j = j - 1
-            else:
-                break
-        result[j + 1] = key
+# Stable merge sort, O(n log n) (the old insertion sort was O(n^2): 100,000 items took ~10^10 steps).
+fn _merge_sorted(a, b):
+    let out = []
+    let i = 0
+    let j = 0
+    while i < len(a) and j < len(b):
+        if b[j] < a[i]:
+            out = push(out, b[j])
+            j = j + 1
+        else:
+            out = push(out, a[i])
+            i = i + 1
+    while i < len(a):
+        out = push(out, a[i])
         i = i + 1
-    return result
+    while j < len(b):
+        out = push(out, b[j])
+        j = j + 1
+    return out
+
+fn _msort(arr):
+    let n = len(arr)
+    if n <= 1:
+        return arr
+    let mid = floor(n / 2)
+    let left = []
+    let right = []
+    let i = 0
+    while i < n:
+        if i < mid:
+            left = push(left, arr[i])
+        else:
+            right = push(right, arr[i])
+        i = i + 1
+    return _merge_sorted(_msort(left), _msort(right))
+
+fn sort(arr):
+    return _msort(arr)
 
 # Sort an array of ANYTHING by a numeric key extracted from each element —
 # e.g. sort a list of maps by one of their fields:
 #   fn get_age(person): return person["age"]
 #   sort_by(people, get_age)
 fn sort_by(arr, key_fn):
-    let result = []
+    # key_fn is called ONCE per item (it used to be called O(n^2) times), then a stable merge sort
+    let pairs = []
     for x in arr:
-        result = push(result, x)
-    let n = len(result)
-    let i = 1
-    while i < n:
-        let key_item = result[i]
-        let key_val = key_fn(key_item)
-        let j = i - 1
-        while j >= 0:
-            if key_fn(result[j]) > key_val:
-                result[j + 1] = result[j]
-                j = j - 1
+        pairs = push(pairs, {"k": key_fn(x), "v": x})
+    let n = len(pairs)
+    # sort the pairs by "k" with the same merge sort, written out for maps
+    fn _merge_pairs(a, b):
+        let out = []
+        let i = 0
+        let j = 0
+        while i < len(a) and j < len(b):
+            if b[j]["k"] < a[i]["k"]:
+                out = push(out, b[j])
+                j = j + 1
             else:
-                break
-        result[j + 1] = key_item
-        i = i + 1
+                out = push(out, a[i])
+                i = i + 1
+        while i < len(a):
+            out = push(out, a[i])
+            i = i + 1
+        while j < len(b):
+            out = push(out, b[j])
+            j = j + 1
+        return out
+    fn _msort_pairs(arr2):
+        let m = len(arr2)
+        if m <= 1:
+            return arr2
+        let mid = floor(m / 2)
+        let l = []
+        let r = []
+        let q = 0
+        while q < m:
+            if q < mid:
+                l = push(l, arr2[q])
+            else:
+                r = push(r, arr2[q])
+            q = q + 1
+        return _merge_pairs(_msort_pairs(l), _msort_pairs(r))
+    let sorted_pairs = _msort_pairs(pairs)
+    let result = []
+    for p in sorted_pairs:
+        result = push(result, p["v"])
     return result
 
 # ---------------------------------------------------------------------------
@@ -166,8 +216,21 @@ fn sort_by_desc(arr, key_fn):
     return reverse_arr(sort_by(arr, key_fn))
 
 fn unique(arr):
+    # keeps the first of each distinct value, in order. O(n) for strings/numbers/booleans/nil
+    # (hash lookup); arrays and maps fall back to a linear == check.
+    let seen = {}
     let result = []
+    let others = []
     for x in arr:
-        if not arr_contains(result, x):
-            result = push(result, x)
+        let t = type(x)
+        if t == "string" or t == "number" or t == "bool" or t == "nil":
+            let k = t + ":" + str(x)
+            if not has(seen, k):
+                seen[k] = true
+                result = push(result, x)
+        else:
+            if not arr_contains(others, x):
+                others = push(others, x)
+                result = push(result, x)
     return result
+

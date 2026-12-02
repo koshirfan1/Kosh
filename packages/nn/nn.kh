@@ -130,6 +130,10 @@ fn cross_entropy_loss(logits, target):
 # the autograd graph -- this is for reporting, not training.
 fn accuracy(logits, target):
     let preds = _tensor_argmax(logits.buf)
+    # a shorter target used to read past its end; an empty batch divided by zero
+    if preds == nil or type(target) != "array" or len(preds) != len(target) or len(preds) == 0:
+        print "accuracy: target must have one class per row and the batch must not be empty"
+        return nil
     let correct = 0
     let i = 0
     while i < len(preds):

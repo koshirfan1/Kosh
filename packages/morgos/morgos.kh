@@ -35,6 +35,15 @@
 # internals, so it keeps working even if webi's internal implementation
 # changes.
 # ---------------------------------------------------------------------------
+# Request text is attacker-controlled. A path or method containing a newline could forge extra log
+# lines, and an ESC byte could drive the terminal: escape both before printing (v1.1.0).
+fn _morgos_clean(s):
+    s = str_replace(s, "\\", "\\\\")
+    s = str_replace(s, "\n", "\\n")
+    s = str_replace(s, "\r", "\\r")
+    s = str_replace(s, "\x1b", "\\x1b")
+    return s
+
 fn _morgos_color_status(status, text):
     if status >= 500:
         return "\x1b[31m" + text + "\x1b[0m"
@@ -61,5 +70,5 @@ fn morgos(req, res):
     if has(res, "body"):
         size = len(res["body"])
 
-    print req["method"] + " " + req["path"] + " " + status_str + " " + str(elapsed_ms) + " ms - " + str(size)
+    print _morgos_clean(str(req["method"])) + " " + _morgos_clean(str(req["path"])) + " " + status_str + " " + str(elapsed_ms) + " ms - " + str(size)
     return res

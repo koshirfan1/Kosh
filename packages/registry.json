@@ -3,24 +3,24 @@
   "packages": [
     {
       "name": "math",
-      "version": "2.0.1",
+      "version": "2.1.0",
       "developer": "Irfan Khan",
       "description": "Advanced math functions: sqrt, pow, gcd, primes, factorial, mean",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/math/math.kh",
       "sha256": {
-        "math.kh": "af33c7ced93b7153684c0812ecdd5048f16a32ce9f154cf364245096bbc61d8b"
+        "math.kh": "0d17652ba832d7558896b8bffe1edd4276ec61f78d583da93a2fc6e22033e1e7"
       }
     },
     {
       "name": "strings",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "developer": "Irfan Khan",
       "description": "String utilities: split, trim, replace, pad, repeat, contains, join",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/strings/strings.kh",
       "sha256": {
-        "strings.kh": "a239d447290b8cbf4f6d3544b3bb763d78544fcfffc0a4369b4602bf88d82485"
+        "strings.kh": "bbc06a1e2968d946a18d8bb45b7264989a12b79e49040cca669031eb69c30b06"
       }
     },
     {
@@ -58,57 +58,57 @@
     },
     {
       "name": "collections",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "developer": "Irfan Khan",
       "description": "Functional array helpers: sort, filter, map_each, reduce, find, unique, chunk, zip, sort_by",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/collections/collections.kh",
       "sha256": {
-        "collections.kh": "1ae60efe67dbc823f1b54359a833c57f25ca7071698d8ab16bf9d0949796300d"
+        "collections.kh": "6010ffcfe7bb107248ede59bdd4315f2263f06b9197c3cc35b75ef84b272d280"
       }
     },
     {
       "name": "fs",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "developer": "Irfan Khan",
       "description": "File system utilities: read, write, append, copy, path helpers, JSON config",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/fs/fs.kh",
       "sha256": {
-        "fs.kh": "4ec202a8530361ca25970f2754b58cabe63b50cf43ebfd776b358a1ad17afe83"
+        "fs.kh": "e8f372a57cefa461dc17e7da75b34cfbc132ab4e7609bf2d6fceb32b1cf09038"
       }
     },
     {
       "name": "datetime",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "developer": "Irfan Khan",
       "description": "Date and time utilities: timer, elapsed, human-readable duration, sleep helpers",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/datetime/datetime.kh",
       "sha256": {
-        "datetime.kh": "fca5bb2b612787029cb64d506e5e8f32c6058290ef0dc857265ba1fbadcffbaa"
+        "datetime.kh": "bca27264e5c131c21e329f6f5051cea5725f96bb161012a1d66a40a3468626fd"
       }
     },
     {
       "name": "test",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "developer": "Irfan Khan",
       "description": "Unit testing framework: assertions, test suites, pass/fail reporting",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/test/test.kh",
       "sha256": {
-        "test.kh": "76e65efcc360dff3c29b5d9784ffdbb2f4a82ffa1a5de7d52a523e7ca0b43856"
+        "test.kh": "4071e51b7421581db5f9ebe923666eeabdfabf91d4a90edd6018d4bae678b1d3"
       }
     },
     {
       "name": "events",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "developer": "Irfan Khan",
       "description": "Event emitter system: on, emit, once, off, history — built for Kosh Engine game events",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/events/events.kh",
       "sha256": {
-        "events.kh": "5624fc0abb159660ab201ab46b5d62041f0ff0a04de06b8df1214e2d1018579a"
+        "events.kh": "4a1f33b0e8969b45d17f156245e537726ea02ca773ed59590d5fe54c5369be40"
       }
     },
     {
@@ -182,13 +182,13 @@
     },
     {
       "name": "morgos",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "developer": "Irfan Khan",
       "description": "Morgan-style HTTP request logger for webi: colored status, elapsed time, response size — as a swappable after-hook",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/morgos/morgos.kh",
       "sha256": {
-        "morgos.kh": "f9b940e8e2e0643ec143ff3bf744afac852d4d69ccfbfa1596b8e2d5ef800a81"
+        "morgos.kh": "dbd7f0d2a92240dab1ca947a78ee93d57e91b873cdb079787a42015fd9a81d61"
       }
     },
     {
@@ -227,24 +227,24 @@
     },
     {
       "name": "validation",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "developer": "Irfan Khan",
       "description": "Data validation utilities: emails, lengths, numeric checks",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/validation/validation.kh",
       "sha256": {
-        "validation.kh": "12bde6a2b32cac1ea40e26f5e8746bcbf05c4f4c15125429e5e484b2426bd3fb"
+        "validation.kh": "d5b123a0b4f3791c1d92dc30b97d1f8e042cb4a0e7c2c203a5b762a3e3486082"
       }
     },
     {
       "name": "argparse",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "developer": "Irfan Khan",
       "description": "Command-line argument parser",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/argparse/argparse.kh",
       "sha256": {
-        "argparse.kh": "dca6633ed12beaeb73211fed93def4b77ad98ddfd20591ce887b12df96a95f7b"
+        "argparse.kh": "5dc216bb0f41a6425ee8026a343b28f109e3ad7fa1de467a0488f84b44033de5"
       }
     },
     {
@@ -260,24 +260,24 @@
     },
     {
       "name": "json_db",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "developer": "Irfan Khan",
       "description": "Simple NoSQL database using JSON files",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/json_db/json_db.kh",
       "sha256": {
-        "json_db.kh": "dcce07f5ec68d03578671a2f26dc3fd0669be035d1ef7323f1345983f5d72b71"
+        "json_db.kh": "5d9f51f8fbb77b2fd9cb531434090d7904fe2caf4af222e0f607494bc9bef3d3"
       }
     },
     {
       "name": "csv_io",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "developer": "Irfan Khan",
       "description": "CSV file reader and writer",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/csv_io/csv_io.kh",
       "sha256": {
-        "csv_io.kh": "141088eb473acd310fb88555043bbbff0b8d2232518d2ff22eb6040efa53104f"
+        "csv_io.kh": "40821132349745a01f46d7f10142f9bfd3f5ac8651b3fd245dc172d06ecc72cc"
       }
     },
     {
@@ -321,20 +321,18 @@
     },
     {
       "name": "smtp",
-      "version": "1.0.1",
+      "version": "2.0.0",
       "developer": "Irfan Khan",
-      "description": "EXPERIMENTAL (not implemented): SMTP placeholder. send_email() returns false; NO email is sent.",
+      "description": "SMTP client (curl): STARTTLS/TLS required by default, certificates verified, header injection refused, UTF-8 safe base64 body.",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/smtp/smtp.kh",
       "sha256": {
-        "smtp.kh": "61d0d7a44a115803ccd1bd48a1eb136a91604f448349ac319304bff659c81b31"
-      },
-      "status": "experimental",
-      "status_note": "No SMTP/TLS code exists yet; send_email() returns false."
+        "smtp.kh": "86c9bd8e633c54110879f530d7d79de03972e2e8d28c3e299cf8ab3be5699d81"
+      }
     },
     {
       "name": "orm",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "developer": "Irfan Khan",
       "description": "Simple Object-Relational Mapper for JSON databases",
       "author": "koshirfan1",
@@ -343,7 +341,7 @@
         "json_db"
       ],
       "sha256": {
-        "orm.kh": "80a6563054d011bc3b61ac637c3ceaf21b58ed1776bceeb4e70071ecb56182bc"
+        "orm.kh": "9455a9ad9cb9ffba7930d6efb38c874880b137d7eead7894987040ab82582d42"
       }
     },
     {
@@ -362,13 +360,13 @@
     },
     {
       "name": "nlp",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "developer": "Irfan Khan",
       "description": "Natural Language Processing and Sentiment Analysis",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/nlp/nlp.kh",
       "sha256": {
-        "nlp.kh": "ad2c683667d2a0230b6713518154a56a1e4fc8e54106d7e5cecc3929bdf840ea"
+        "nlp.kh": "8edfd9a48aba8165d2bdbf56c1916528b58d2673118de57256abfdbb9220cd3e"
       }
     },
     {
@@ -448,29 +446,25 @@
     },
     {
       "name": "ftp",
-      "version": "1.0.1",
+      "version": "2.0.0",
       "developer": "Irfan Khan",
-      "description": "EXPERIMENTAL (not implemented): FTP client placeholder. Every call reports failure; no file is transferred.",
+      "description": "FTP / FTPS / SFTP client (curl): TLS required by default, certificates verified, no secrets on the command line, atomic downloads.",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/ftp/ftp.kh",
       "sha256": {
-        "ftp.kh": "e5404564c56201310044eaf3eddefb942b34fc53050fc8918626f6dd4232f659"
-      },
-      "status": "experimental",
-      "status_note": "No FTP protocol code exists yet; every function returns false."
+        "ftp.kh": "34b800fc1f8e03980edac1f75551366bfdd4cf629eeddcff943070adcf789ae5"
+      }
     },
     {
       "name": "ssh_client",
-      "version": "1.0.1",
+      "version": "2.0.0",
       "developer": "Irfan Khan",
-      "description": "EXPERIMENTAL (not implemented): SSH client placeholder. ssh_exec() returns nil; no remote command runs.",
+      "description": "SSH client (system OpenSSH): key authentication only, host keys always verified, no local shell, quoted arguments.",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/ssh_client/ssh_client.kh",
       "sha256": {
-        "ssh_client.kh": "e19de439c62606309451acf5e12adab021f7d69583676746059b919d889e5248"
-      },
-      "status": "experimental",
-      "status_note": "No SSH code exists yet; ssh_exec() returns nil."
+        "ssh_client.kh": "951d001265534f097e1e2cee6037ce50591caf12f725a05c200a69e95c01893f"
+      }
     },
     {
       "name": "grpc",
@@ -487,13 +481,13 @@
     },
     {
       "name": "sqlite",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "developer": "Irfan Khan",
       "description": "SQL Database bridge for high-speed local data persistence",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/sqlite/sqlite.kh",
       "sha256": {
-        "sqlite.kh": "3d7a01388e1cc9a0e4e1e4c4903ba0d7c94363ce1c9cfc7aaa0d35582df920ef"
+        "sqlite.kh": "2d943389882e0c512319bac350b7a807b603df9b92bd882493e8d88e86b47bdb"
       }
     },
     {
@@ -509,7 +503,7 @@
     },
     {
       "name": "nn",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "developer": "Irfan Khan",
       "description": "Minimal neural-network module on top of tensor: Dense, ReLU, Sequential, MSE/cross-entropy losses, SGD and Adam optimizers. Requires the tensor package.",
       "author": "koshirfan1",
@@ -518,7 +512,7 @@
         "tensor"
       ],
       "sha256": {
-        "nn.kh": "d41797960bf6f6217805ed82137cac4030d565129447c4c8cc9d932512d78d59"
+        "nn.kh": "435ce8b5f8b108cbaf0e6b35c4a4879521696db77178519a5c9e8bed4b151071"
       }
     },
     {

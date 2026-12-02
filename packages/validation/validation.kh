@@ -1,19 +1,78 @@
 # Kosh Validation Package
 # Usage: import "validation"
 
+# v1.1.0: is_email and is_numeric are strict (they used to accept "a b@c.d", "@x.y", "a@.",
+# "a@b..c", "<script>@x.y", "1,5", "nan", "inf", "0x10" and "1 2"). The package no longer defines a
+# global trim(): it shadowed the built-in trim() for the WHOLE program (it only stripped spaces),
+# which silently changed how other packages (webi header parsing) trimmed tabs and CR/LF.
+#
+# is_email checks the string EXACTLY as given (no trimming; "  a@b.com" is false: trim it yourself
+# first if you want that). It is a syntax check only (a practical subset of RFC 5322 / 1035): it cannot tell whether
+# the mailbox exists. Use it to reject obvious garbage, then confirm by sending a message.
+
+fn _val_in(chars, c):
+    return len(c) == 1 and contains(chars, c)
+
+fn _val_trim_spaces(s):
+    let start = 0
+    while start < len(s) and substring(s, start, 1) == " ":
+        start = start + 1
+    let end = len(s)
+    while end > start and substring(s, end - 1, 1) == " ":
+        end = end - 1
+    return substring(s, start, end - start)
+
 fn is_email(s):
     if type(s) != "string":
         return false
-
-    let email = trim(s)
+    # no trimming: the caller stores the string it passed in, so " a@b.com" must not count as valid
+    let email = s
+    if len(email) < 3 or len(email) > 254:
+        return false
     let parts = split(email, "@")
     if len(parts) != 2:
         return false
-
-    let domain_parts = split(parts[1], ".")
-    if len(domain_parts) < 2:
+    let local = parts[0]
+    let domain = parts[1]
+    if len(local) < 1 or len(local) > 64:
         return false
-
+    let local_ok = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.!#$%&'*+/=?^_`{|}~-"
+    let i = 0
+    while i < len(local):
+        if not _val_in(local_ok, substring(local, i, 1)):
+            return false
+        i = i + 1
+    if substring(local, 0, 1) == "." or substring(local, len(local) - 1, 1) == "." or contains(local, ".."):
+        return false
+    let labels = split(domain, ".")
+    if len(labels) < 2:
+        return false
+    let label_ok = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let li = 0
+    while li < len(labels):
+        let lab = labels[li]
+        if len(lab) < 1 or len(lab) > 63:
+            return false
+        if substring(lab, 0, 1) == "-" or substring(lab, len(lab) - 1, 1) == "-":
+            return false
+        let k = 0
+        while k < len(lab):
+            if not _val_in(label_ok, substring(lab, k, 1)):
+                return false
+            k = k + 1
+        li = li + 1
+    # the last label (TLD): letters only, 2+ long (or punycode "xn--...")
+    let tld = labels[len(labels) - 1]
+    if len(tld) < 2:
+        return false
+    if len(tld) > 4 and lower(substring(tld, 0, 4)) == "xn--":
+        return true
+    let t = 0
+    while t < len(tld):
+        if not _val_in(letters, substring(tld, t, 1)):
+            return false
+        t = t + 1
     return true
 
 fn is_min_length(s, min_len):
@@ -22,30 +81,38 @@ fn is_min_length(s, min_len):
 fn is_max_length(s, max_len):
     return len(str(s)) <= max_len
 
+# true for a finite number, or a string holding a plain decimal number:
+#   [+-] digits [. digits] [e|E [+-] digits]   (no spaces, commas, hex, "inf" or "nan")
 fn is_numeric(s):
     if type(s) == "number":
-        return true
-    if type(s) != "string":
+        return (s - s) == 0
+    if type(s) != "string" or len(s) == 0 or len(s) > 400:
         return false
-    let n = num(s)
-    return n != nil
-
-fn trim(s):
-    if type(s) != "string":
-        return s
-    # Simplified trim: remove leading/trailing spaces
-    let start = 0
-    while start < len(s):
-        if substring(s, start, 1) == " ":
-            start = start + 1
-        else:
-            break
-
-    let end = len(s)
-    while end > start:
-        if substring(s, end - 1, 1) == " ":
-            end = end - 1
-        else:
-            break
-
-    return substring(s, start, end - start)
+    let digits = "0123456789"
+    let n = len(s)
+    let i = 0
+    if _val_in("+-", substring(s, 0, 1)):
+        i = 1
+    let int_digits = 0
+    while i < n and _val_in(digits, substring(s, i, 1)):
+        i = i + 1
+        int_digits = int_digits + 1
+    let frac_digits = 0
+    if i < n and substring(s, i, 1) == ".":
+        i = i + 1
+        while i < n and _val_in(digits, substring(s, i, 1)):
+            i = i + 1
+            frac_digits = frac_digits + 1
+    if int_digits + frac_digits == 0:
+        return false
+    if i < n and _val_in("eE", substring(s, i, 1)):
+        i = i + 1
+        if i < n and _val_in("+-", substring(s, i, 1)):
+            i = i + 1
+        let exp_digits = 0
+        while i < n and _val_in(digits, substring(s, i, 1)):
+            i = i + 1
+            exp_digits = exp_digits + 1
+        if exp_digits == 0:
+            return false
+    return i == n

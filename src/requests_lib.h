@@ -16,6 +16,9 @@
 //   http_configure(options)          -> map of timeouts / size limits now in force
 //   url_encode(text), url_decode(text, plus_is_space)
 void requests_register_all(Environment *env);
+void fn_curl_ftp(Value *result, Interpreter *interp, int argc, Value *args);
+void fn_curl_smtp(Value *result, Interpreter *interp, int argc, Value *args);
+void fn_ssh_exec(Value *result, Interpreter *interp, int argc, Value *args);
 
 /* Export function pointers for VM registration */
 void fn_http_get(Value *result, Interpreter *interp, int argc, Value *args);

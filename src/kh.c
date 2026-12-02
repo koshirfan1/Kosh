@@ -588,17 +588,18 @@ static void warn_experimental(const char *name, const char *json) {
 // same repository as the files, so anyone who can change one can change both.
 // The registry is therefore signed with an Ed25519 key that is NOT in the
 // repository; the matching public key is compiled in (kh_pubkey.h). The
-// signature is published next to the registry as registry.json.sig: 128 hex
-// characters (64 bytes) over the EXACT bytes of registry.json.
+// signature is published next to the registry as registry.json.sig:
+// "<serial> <128 hex characters>", an Ed25519 signature over the serial and the
+// EXACT bytes of registry.json (see fetch_registry_verified).
 //
 //   * key compiled in  -> a missing, malformed or wrong signature is a hard
 //                         error; nothing from the registry is used.
 //   * no key compiled  -> unsigned mode (warned about, once per run).
 //
-// Known limit: a signature does not say HOW NEW the registry is, so someone who
-// controls the network could replay an older, genuinely signed registry
-// (downgrade). The checksums in it still match its own files, so this cannot
-// inject new code, only hide updates.
+// Rollback: the signed serial only ever increases, and kh refuses a registry whose
+// serial is lower than the highest it has accepted (state file ~/.kosh/registry.serial.*).
+// Limit: the very first registry a machine ever sees is accepted whatever its serial,
+// and deleting the state file resets the memory.
 // ---------------------------------------------------------------------------
 static int hex_decode_exact(const char *s, size_t nbytes, uint8_t *out) {
     for (size_t i = 0; i < nbytes * 2; i++) if (!isxdigit((unsigned char)s[i])) return 0;
@@ -642,13 +643,39 @@ static char *fetch_registry_verified(void) {
     char *sig_txt = fetch_url(sig_url);
     free(sig_url);
 
+    /* signature file: "<serial> <128 hex chars>". The signature covers
+     *   "kosh-registry-v2\n" + serial + "\n" + the exact registry bytes
+     * so the serial (a number that only ever increases: the signing tool uses the Unix time) is
+     * authenticated too and cannot be edited to defeat the rollback check below. */
     uint8_t sig[64];
     int ok = 0;
+    unsigned long long serial = 0;
     if (sig_txt) {
-        size_t n = 0;
-        while (sig_txt[n] && !isspace((unsigned char)sig_txt[n])) n++;
-        if (n == 128 && hex_decode_exact(sig_txt, 64, sig))
-            ok = ed25519_verify(sig, (const uint8_t *)registry, strlen(registry), pk);
+        const char *q = sig_txt;
+        size_t nd = 0;
+        while (isdigit((unsigned char)q[nd])) nd++;
+        if (nd >= 1 && nd <= 15 && (q[nd] == ' ' || q[nd] == '\t')) {
+            char numbuf[20];
+            memcpy(numbuf, q, nd); numbuf[nd] = 0;
+            serial = strtoull(numbuf, NULL, 10);
+            const char *h = q + nd;
+            while (*h == ' ' || *h == '\t') h++;
+            size_t n = 0;
+            while (h[n] && !isspace((unsigned char)h[n])) n++;
+            if (n == 128 && hex_decode_exact(h, 64, sig)) {
+                size_t rl = strlen(registry);
+                size_t ml = 17 + nd + 1 + rl;
+                uint8_t *msg = malloc(ml);
+                if (msg) {
+                    memcpy(msg, "kosh-registry-v2\n", 17);
+                    memcpy(msg + 17, numbuf, nd);
+                    msg[17 + nd] = '\n';
+                    memcpy(msg + 17 + nd + 1, registry, rl);
+                    ok = ed25519_verify(sig, msg, ml, pk);
+                    free(msg);
+                }
+            }
+        }
     }
     free(sig_txt);
     if (!ok) {
@@ -658,6 +685,39 @@ static char *fetch_registry_verified(void) {
                "  (set KH_REGISTRY_PUBKEY for a mirror you trust).\n");
         free(registry);
         return NULL;
+    }
+
+    /* Rollback / replay protection: remember the highest serial ever accepted for this key and
+     * refuse anything lower. Without it, whoever controls the network could replay an older,
+     * genuinely signed registry to hide a security update. The file lives in ~/.kosh/. */
+    {
+        char *pk_dir = get_packages_dir();
+        char *cut = strrchr(pk_dir, '/');
+        char *cutw = strrchr(pk_dir, '\\');
+        if (cutw && (!cut || cutw > cut)) cut = cutw;
+        if (cut) *cut = '\0';                       /* ~/.kosh/packages -> ~/.kosh */
+        char state[1100];
+        snprintf(state, sizeof state, "%s/registry.serial.%.16s", pk_dir, g_pubkey_hex);
+        free(pk_dir);
+        unsigned long long seen = 0;
+        FILE *sf = fopen(state, "r");
+        if (sf) { if (fscanf(sf, "%llu", &seen) != 1) seen = 0; fclose(sf); }
+        if (serial < seen) {
+            char msg2[240];
+            snprintf(msg2, sizeof msg2, "Registry is OLDER than one already seen (serial %llu < %llu): possible rollback attack - refusing.", serial, seen);
+            print_err(msg2);
+            free(registry);
+            return NULL;
+        }
+        if (serial > seen) {
+            char dir[1100];
+            snprintf(dir, sizeof dir, "%s", state);
+            char *sl = strrchr(dir, '/'); char *sw = strrchr(dir, '\\');
+            if (sw && (!sl || sw > sl)) sl = sw;
+            if (sl) { *sl = '\0'; mkdir_p(dir); }
+            sf = fopen(state, "w");
+            if (sf) { fprintf(sf, "%llu\n", serial); fclose(sf); }
+        }
     }
     return registry;
 }

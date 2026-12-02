@@ -12,19 +12,30 @@
 # EVENT BUS
 # ─────────────────────────────────────────────────────────────
 
+# v1.1.0: the history is capped (default 1000 records, oldest dropped). It used to grow forever,
+# one record per emit: a game loop emitting "update" 60 times a second leaked memory without bound.
+# Change the cap with ev_set_history_limit(bus, n); 0 keeps no history at all.
 fn ev_bus():
     return {
         "listeners": {},
         "history":   [],
-        "log":       false
+        "log":       false,
+        "history_limit": 1000
     }
 
 fn ev_bus_logged():
     return {
         "listeners": {},
         "history":   [],
-        "log":       true
+        "log":       true,
+        "history_limit": 1000
     }
+
+fn ev_set_history_limit(bus, n):
+    if type(n) != "number" or n < 0 or n != floor(n):
+        return bus
+    bus["history_limit"] = n
+    return bus
 
 # ─────────────────────────────────────────────────────────────
 # SUBSCRIBE
@@ -46,8 +57,12 @@ fn ev_once(bus, event, handler):
     return bus
 
 fn ev_off(bus, event):
+    # removes the normal AND the once() listeners (it used to leave the once ones behind)
     if has(bus["listeners"], event):
         bus["listeners"][event] = []
+    let once_key = "__once__" + event
+    if has(bus["listeners"], once_key):
+        bus["listeners"][once_key] = []
     return bus
 
 fn ev_off_all(bus):
@@ -59,8 +74,21 @@ fn ev_off_all(bus):
 # ─────────────────────────────────────────────────────────────
 
 fn ev_emit(bus, event, data):
-    let record = {"event": event, "data": data, "time": clock()}
-    bus["history"] = push(bus["history"], record)
+    let limit = 1000
+    if has(bus, "history_limit"):
+        limit = bus["history_limit"]
+    if limit > 0:
+        let record = {"event": event, "data": data, "time": clock()}
+        bus["history"] = push(bus["history"], record)
+        if len(bus["history"]) > limit:
+            # drop the oldest records (amortised: trim in blocks of ~10% so emit stays cheap)
+            let drop = len(bus["history"]) - limit + floor(limit / 10)
+            let kept = []
+            let hi = drop
+            while hi < len(bus["history"]):
+                kept = push(kept, bus["history"][hi])
+                hi = hi + 1
+            bus["history"] = kept
     if bus["log"]:
         print "[event] " + event + " → " + str(data)
     if has(bus["listeners"], event):

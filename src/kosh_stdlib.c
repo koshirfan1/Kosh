@@ -7,6 +7,9 @@
 #include <ctype.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
 #ifdef _WIN32
 #include <windows.h>
 #include <io.h>
@@ -656,6 +659,164 @@ void fn_file_mode(Value *result, Interpreter *interp, int argc, Value *args) {
 #endif
 }
 
+
+/* ---------------------------------------------------------------------
+ * libm trig natives used by packages/math: _sin _cos _tan _asin _acos _atan
+ * _atan2. Exact to double precision for every finite input (the pure-Kosh
+ * Taylor versions were off by up to 10% near |x| = 1 and looped forever on
+ * huge angles). Return nil (never NaN) for non-finite input or an argument
+ * outside the function's domain (asin/acos outside [-1, 1]).
+ * --------------------------------------------------------------------- */
+static void trig_unary(Value *result, int argc, Value *args, double (*f)(double), int needs_unit) {
+    *result = value_nil();
+    if (argc != 1 || args[0].type != VAL_NUMBER) return;
+    double x = args[0].as.number;
+    if (!isfinite(x)) return;
+    if (needs_unit && (x < -1.0 || x > 1.0)) return;
+    *result = value_number(f(x));
+}
+void fn_sin_native(Value *result, Interpreter *interp, int argc, Value *args)  { (void)interp; trig_unary(result, argc, args, sin, 0); }
+void fn_cos_native(Value *result, Interpreter *interp, int argc, Value *args)  { (void)interp; trig_unary(result, argc, args, cos, 0); }
+void fn_tan_native(Value *result, Interpreter *interp, int argc, Value *args)  { (void)interp; trig_unary(result, argc, args, tan, 0); }
+void fn_asin_native(Value *result, Interpreter *interp, int argc, Value *args) { (void)interp; trig_unary(result, argc, args, asin, 1); }
+void fn_acos_native(Value *result, Interpreter *interp, int argc, Value *args) { (void)interp; trig_unary(result, argc, args, acos, 1); }
+void fn_atan_native(Value *result, Interpreter *interp, int argc, Value *args) { (void)interp; trig_unary(result, argc, args, atan, 0); }
+void fn_atan2_native(Value *result, Interpreter *interp, int argc, Value *args) {
+    (void)interp;
+    *result = value_nil();
+    if (argc != 2 || args[0].type != VAL_NUMBER || args[1].type != VAL_NUMBER) return;
+    double y = args[0].as.number, x = args[1].as.number;
+    if (!isfinite(x) || !isfinite(y)) return;
+    *result = value_number(atan2(y, x));
+}
+
+
+/* ---------------------------------------------------------------------
+ * Advisory file locks: file_lock(path [, timeout_ms]) / file_unlock(path)
+ *
+ * Creates "<path>.lock" with an exclusive create (O_EXCL / CREATE_NEW), which is atomic: of
+ * several processes trying at once exactly one succeeds. The lock file holds "<pid> <time>".
+ * file_lock retries every 10 ms until `timeout_ms` (default 5000) and returns true when it holds
+ * the lock, false on timeout. A lock left behind by a process that died is broken: on POSIX when
+ * its pid no longer exists, everywhere when the lock is older than 60 s. file_unlock removes the
+ * lock only if it is OURS (same pid), so a late unlock can never free someone else's lock.
+ * This protects read-modify-write cycles between cooperating processes (json_db, orm,
+ * fs_append); it does not stop a program that ignores the lock.
+ * --------------------------------------------------------------------- */
+#define KOSH_LOCK_STALE_SECS 60
+
+static long kosh_pid(void) {
+#ifdef _WIN32
+    return (long)GetCurrentProcessId();
+#else
+    return (long)getpid();
+#endif
+}
+
+static int lock_path(char *out, size_t n, const char *path) {
+    return snprintf(out, n, "%s.lock", path) < (int)n;
+}
+
+static int lock_is_stale(const char *lp) {
+    FILE *f = fopen(lp, "rb");
+    if (!f) return 1;                       /* vanished: just retry */
+    long pid = 0; long t = 0;
+    int got = fscanf(f, "%ld %ld", &pid, &t);
+    fclose(f);
+    if (got != 2) {
+        /* being written right now by another process, or garbage: stale only if old */
+        struct stat st;
+        if (stat(lp, &st) == 0 && difftime(time(NULL), st.st_mtime) > KOSH_LOCK_STALE_SECS) return 1;
+        return 0;
+    }
+    if (difftime(time(NULL), (time_t)t) > KOSH_LOCK_STALE_SECS) return 1;
+#ifndef _WIN32
+    if (pid > 0 && pid != kosh_pid() && kill((pid_t)pid, 0) != 0 && errno == ESRCH) return 1;
+#endif
+    return 0;
+}
+
+void fn_file_lock(Value *result, Interpreter *interp, int argc, Value *args) {
+    (void)interp;
+    *result = value_bool(0);
+    if ((argc != 1 && argc != 2) || args[0].type != VAL_STRING) return;
+    double timeout_ms = 5000;
+    if (argc == 2) {
+        if (args[1].type != VAL_NUMBER || !(args[1].as.number >= 0 && args[1].as.number <= 600000)) return;
+        timeout_ms = args[1].as.number;
+    }
+    char lp[4096];
+    if (!lock_path(lp, sizeof lp, args[0].as.string)) return;
+    for (;;) {
+#ifdef _WIN32
+        HANDLE h = CreateFileA(lp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            char buf[64]; int n = snprintf(buf, sizeof buf, "%ld %ld", kosh_pid(), (long)time(NULL));
+            DWORD w; WriteFile(h, buf, (DWORD)n, &w, NULL); CloseHandle(h);
+            *result = value_bool(1); return;
+        }
+#else
+        int fd = open(lp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (fd >= 0) {
+            char buf[64]; int n = snprintf(buf, sizeof buf, "%ld %ld", kosh_pid(), (long)time(NULL));
+            ssize_t w = write(fd, buf, (size_t)n); (void)w;
+            close(fd);
+            *result = value_bool(1); return;
+        }
+#endif
+        if (lock_is_stale(lp)) { remove(lp); continue; }     /* break a dead holder's lock, retry now */
+#ifdef _WIN32
+        Sleep(10);
+#else
+        struct timespec ts = {0, 10 * 1000 * 1000};
+        nanosleep(&ts, NULL);
+#endif
+        timeout_ms -= 10;
+        if (timeout_ms < 0) return;                           /* timed out: false */
+    }
+}
+
+void fn_file_unlock(Value *result, Interpreter *interp, int argc, Value *args) {
+    (void)interp;
+    *result = value_bool(0);
+    if (argc != 1 || args[0].type != VAL_STRING) return;
+    char lp[4096];
+    if (!lock_path(lp, sizeof lp, args[0].as.string)) return;
+    FILE *f = fopen(lp, "rb");
+    if (!f) return;                                           /* not locked (or already broken) */
+    long pid = 0, t = 0;
+    int got = fscanf(f, "%ld %ld", &pid, &t);
+    fclose(f);
+    if (got == 2 && pid == kosh_pid() && remove(lp) == 0) *result = value_bool(1);
+}
+
+
+/* base64_encode(text) -> standard base64 (RFC 4648, with padding, no line breaks). The text is a
+ * Kosh string (cut at an embedded NUL byte like every Kosh string). */
+void fn_base64_encode(Value *result, Interpreter *interp, int argc, Value *args) {
+    (void)interp;
+    *result = value_nil();
+    if (argc != 1 || args[0].type != VAL_STRING) return;
+    static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const unsigned char *in = (const unsigned char *)args[0].as.string;
+    size_t n = strlen(args[0].as.string);
+    char *out = malloc(((n + 2) / 3) * 4 + 1);
+    if (!out) return;
+    size_t o = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        unsigned v = (unsigned)in[i] << 16;
+        if (i + 1 < n) v |= (unsigned)in[i + 1] << 8;
+        if (i + 2 < n) v |= in[i + 2];
+        out[o++] = T[(v >> 18) & 63];
+        out[o++] = T[(v >> 12) & 63];
+        out[o++] = (i + 1 < n) ? T[(v >> 6) & 63] : '=';
+        out[o++] = (i + 2 < n) ? T[v & 63] : '=';
+    }
+    out[o] = '\0';
+    *result = value_string(out);
+    free(out);
+}
+
 // ===========================================================================
 // Utility functions
 // ===========================================================================
@@ -854,5 +1015,15 @@ void stdlib_register_all(Environment *env) {
     env_define(env, "remove_file", value_native("remove_file", fn_remove_file));
     env_define(env, "write_file_atomic", value_native("write_file_atomic", fn_write_file_atomic));
     env_define(env, "path_real", value_native("path_real", fn_path_real));
+    env_define(env, "file_lock", value_native("file_lock", fn_file_lock));
+    env_define(env, "base64_encode", value_native("base64_encode", fn_base64_encode));
+    env_define(env, "file_unlock", value_native("file_unlock", fn_file_unlock));
     env_define(env, "file_mode", value_native("file_mode", fn_file_mode));
+    env_define(env, "_sin", value_native("_sin", fn_sin_native));
+    env_define(env, "_cos", value_native("_cos", fn_cos_native));
+    env_define(env, "_tan", value_native("_tan", fn_tan_native));
+    env_define(env, "_asin", value_native("_asin", fn_asin_native));
+    env_define(env, "_acos", value_native("_acos", fn_acos_native));
+    env_define(env, "_atan", value_native("_atan", fn_atan_native));
+    env_define(env, "_atan2", value_native("_atan2", fn_atan2_native));
 }

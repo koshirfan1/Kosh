@@ -20,13 +20,22 @@ fn sentiment(text):
 
 # Public API: Clean words from text
 fn tokenize(text):
-    # Remove basic punctuation and split
-    let punc = [".", ",", "!", "?", ";", ":"]
+    # Remove basic punctuation, treat tabs/newlines as spaces (it used to split on " " only, so
+    # "good\nbad" was ONE token) and drop empty tokens (double spaces used to produce "").
+    if type(text) != "string":
+        return []
+    let punc = [".", ",", "!", "?", ";", ":", "\"", "(", ")", "[", "]"]
     let clean = text
     for p in punc:
         clean = str_replace(clean, p, "")
-
-    return split(clean, " ")
+    clean = str_replace(clean, "\n", " ")
+    clean = str_replace(clean, "\r", " ")
+    clean = str_replace(clean, "\t", " ")
+    let out = []
+    for tok in split(clean, " "):
+        if len(tok) > 0:
+            out = push(out, tok)
+    return out
 
 # Internal helper
 fn _contains(arr, val):

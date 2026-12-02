@@ -1,0 +1,223 @@
+# Phase E: language fixes and the remaining packages (validation, argparse, strings, collections,
+# events, datetime, nlp, math, nn). Run from the project root:  ./kosh tests/test_hardening_e.kh
+import "../packages/test/test.kh"
+import "../packages/validation/validation.kh"
+import "../packages/argparse/argparse.kh"
+import "../packages/strings/strings.kh"
+import "../packages/collections/collections.kh"
+import "../packages/events/events.kh"
+import "../packages/datetime/datetime.kh"
+import "../packages/nlp/nlp.kh"
+import "../packages/math/math.kh"
+
+let t = test_suite("Phase E: language + remaining packages")
+
+fn jn(arr, sep):
+    let out = ""
+    let i = 0
+    while i < len(arr):
+        if i > 0:
+            out = out + sep
+        out = out + str(arr[i])
+        i = i + 1
+    return out
+
+# ============================================================ language: map literals
+let lit = {"a": 1, "b": 2, "c": 3}
+t = test_eq(t, "map literal keeps source order", jn(keys(lit), ","), "a,b,c")
+t = test_eq(t, "map literal: duplicate key, last wins (as in the interpreter)", {"x": 1, "x": 2}["x"], 2)
+t = test_eq(t, "json_encode writes keys in source order", json_encode({"name": "n", "age": 3}), "{\"name\": \"n\", \"age\": 3}")
+
+# ============================================================ language: push aliasing + speed
+let a1 = [1, 2]
+let b1 = a1
+a1 = push(a1, 3)
+t = test_eq(t, "x = push(x, v): the alias keeps the old array", len(b1), 2)
+t = test_eq(t, "x = push(x, v): x has the new element", len(a1), 3)
+let c1 = [1]
+let d1 = push(c1, 2)
+t = test_eq(t, "y = push(x, v) leaves x alone", len(c1), 1)
+t = test_eq(t, "y = push(x, v) gives y the element", len(d1), 2)
+c1 = push(c1, c1)
+t = test_eq(t, "x = push(x, x) works", len(c1), 2)
+fn push_in_fn(arr):
+    arr = push(arr, 99)
+    return arr
+let orig = [1, 2, 3]
+let grown = push_in_fn(orig)
+t = test_eq(t, "push inside a function does not change the caller's array", len(orig), 3)
+t = test_eq(t, "...and returns the grown one", len(grown), 4)
+let holder = {"list": [1]}
+let l2 = holder["list"]
+l2 = push(l2, 2)
+t = test_eq(t, "a map's array is not changed by push on a copy of the reference", len(holder["list"]), 1)
+let snapshot = [1, 2, 3]
+snapshot = push(snapshot, 4)
+let frozen = snapshot
+snapshot = push(snapshot, 5)
+t = test_eq(t, "an array that was aliased before the push is not modified", len(frozen), 4)
+let big = []
+let bi = 0
+let t_start = clock()
+while bi < 100000:
+    big = push(big, bi)
+    bi = bi + 1
+t = test_eq(t, "100,000 pushes give 100,000 items", len(big), 100000)
+t = test_true(t, "100,000 pushes are fast (was O(n^2): ~75 s)", clock() - t_start < 5)
+
+# ============================================================ validation
+t = test_true(t, "is_email: plain", is_email("ann.lee+tag@example.co.uk"))
+t = test_false(t, "is_email: no trimming (a leading/trailing space makes it invalid)", is_email("  ann@example.com "))
+t = test_true(t, "...trim it first if you want that", is_email(trim("  ann@example.com ")))
+t = test_false(t, "is_email: space inside", is_email("a b@c.de"))
+t = test_false(t, "is_email: empty local part", is_email("@x.com"))
+t = test_false(t, "is_email: dot-only domain", is_email("a@."))
+t = test_false(t, "is_email: empty label", is_email("a@b..com"))
+t = test_false(t, "is_email: trailing dot", is_email("a@b.com."))
+t = test_false(t, "is_email: html in local part", is_email("<script>@x.com"))
+t = test_false(t, "is_email: newline", is_email("a@b.com\n"))
+t = test_false(t, "is_email: label starts with -", is_email("a@-b.com"))
+t = test_false(t, "is_email: two @", is_email("a@b@c.com"))
+t = test_false(t, "is_email: no dot in domain", is_email("a@localhost"))
+t = test_false(t, "is_email: leading dot in local", is_email(".a@b.com"))
+t = test_false(t, "is_email: consecutive dots in local", is_email("a..b@c.com"))
+t = test_false(t, "is_email: numeric TLD", is_email("a@b.123"))
+t = test_false(t, "is_email: not a string", is_email(5))
+t = test_false(t, "is_email: 65-char local part", is_email(str_repeat("a", 65) + "@b.com"))
+t = test_true(t, "is_numeric: integer", is_numeric("12"))
+t = test_true(t, "is_numeric: signed decimal", is_numeric("-3.25"))
+t = test_true(t, "is_numeric: exponent", is_numeric("1e5") and is_numeric("2.5E-3"))
+t = test_true(t, "is_numeric: leading dot", is_numeric(".5"))
+t = test_true(t, "is_numeric: a number value", is_numeric(42))
+for bad in ["0x10", "1 2", "1,5", "inf", "nan", "", " ", "abc", "-", "1e", "1e+", "--1", "1.2.3", "+", "."]:
+    t = test_false(t, "is_numeric rejects [" + bad + "]", is_numeric(bad))
+t = test_false(t, "is_numeric: infinity value", is_numeric(pow(10, 999)))
+t = test_eq(t, "the program's built-in trim still strips tabs and newlines (validation no longer shadows it)", trim("\t x \n"), "x")
+
+# ============================================================ argparse
+let p = arg_parser("t")
+p = add_arg(p, "--port", 80, "port")
+p = add_flag(p, "--verbose", "v")
+let r1 = parse_args(p, ["--port=8080", "x", "--verbose"])
+t = test_eq(t, "--key=value works", r1["port"], "8080")
+t = test_true(t, "flag set", r1["verbose"])
+t = test_eq(t, "positionals are collected", jn(r1["_args"], ","), "x")
+t = test_eq(t, "clean parse has no errors", len(r1["_errors"]), 0)
+let r2 = parse_args(p, ["--port", "--verbose"])
+t = test_eq(t, "an option does not swallow the next option", r2["port"], 80)
+t = test_true(t, "...and the next option still applies", r2["verbose"])
+t = test_eq(t, "...and the missing value is reported", len(r2["_errors"]), 1)
+t = test_eq(t, "negative numbers are values", parse_args(p, ["--port", "-5"])["port"], "-5")
+let r3 = parse_args(p, ["--nope", "--verbose"])
+t = test_eq(t, "unknown option is reported", len(r3["_errors"]), 1)
+t = test_false(t, "unknown option is not stored as a real one", has(r3, "nope"))
+let r4 = parse_args(p, ["--", "--verbose", "-x"])
+t = test_false(t, "-- ends option parsing", r4["verbose"])
+t = test_eq(t, "...and the rest is positional", jn(r4["_args"], ","), "--verbose,-x")
+t = test_eq(t, "a flag given a value is reported", len(parse_args(p, ["--verbose=yes"])["_errors"]), 1)
+
+# ============================================================ strings
+t = test_eq(t, "str_repeat", str_repeat("ab", 3), "ababab")
+t = test_eq(t, "str_repeat 0", str_repeat("ab", 0), "")
+t = test_nil(t, "str_repeat negative -> nil", str_repeat("ab", -1))
+t = test_nil(t, "str_repeat huge -> nil (no memory blow-up)", str_repeat("abcdefghij", 100000000))
+t = test_nil(t, "str_repeat fractional -> nil", str_repeat("ab", 1.5))
+t = test_eq(t, "str_pad_left single char", str_pad_left("7", 3, "0"), "007")
+t = test_eq(t, "str_pad_left multi-char pad stops at the width", str_pad_left("x", 5, "ab"), "ababx")
+t = test_eq(t, "str_pad_right multi-char pad stops at the width", str_pad_right("x", 4, "ab"), "xaba")
+t = test_eq(t, "str_pad_left empty pad char defaults to space", str_pad_left("x", 3, ""), "  x")
+t = test_eq(t, "str_pad_left no padding needed", str_pad_left("abcd", 2, "0"), "abcd")
+t = test_eq(t, "str_char_at out of range is empty", str_char_at("abc", 10), "")
+t = test_eq(t, "str_char_at negative is empty", str_char_at("abc", -1), "")
+
+# ============================================================ collections
+t = test_eq(t, "sort numbers", jn(sort([5, 3, 9, 1, 3]), ","), "1,3,3,5,9")
+t = test_eq(t, "sort strings", jn(sort(["b", "a", "c"]), ","), "a,b,c")
+t = test_eq(t, "sort empty", len(sort([])), 0)
+fn key_of(x):
+    return x["k"]
+let sb = sort_by([{"k": 1, "v": "a"}, {"k": 0, "v": "b"}, {"k": 1, "v": "c"}], key_of)
+t = test_eq(t, "sort_by is stable", sb[0]["v"] + sb[1]["v"] + sb[2]["v"], "bac")
+let many = []
+let mi = 0
+while mi < 20000:
+    many = push(many, (mi * 7919) % 10007)
+    mi = mi + 1
+let t_sort = clock()
+let sorted_many = sort(many)
+t = test_true(t, "sort of 20,000 items is fast (insertion sort was O(n^2))", clock() - t_sort < 10)
+let ordered = true
+let oi = 1
+while oi < len(sorted_many):
+    if sorted_many[oi - 1] > sorted_many[oi]:
+        ordered = false
+    oi = oi + 1
+t = test_true(t, "...and correctly ordered", ordered)
+t = test_eq(t, "unique keeps first occurrences in order", jn(unique([3, 1, 3, 2, 1]), ","), "3,1,2")
+t = test_eq(t, "unique distinguishes 1 and \"1\"", len(unique([1, "1", 1])), 2)
+t = test_nil(t, "chunk size 0 refused", chunk([1, 2, 3], 0))
+t = test_nil(t, "chunk negative size refused", chunk([1, 2, 3], -2))
+t = test_nil(t, "chunk fractional size refused", chunk([1, 2, 3], 1.5))
+t = test_eq(t, "chunk works", len(chunk([1, 2, 3, 4, 5], 2)), 3)
+
+# ============================================================ events
+let bus = ev_bus()
+let ek = 0
+while ek < 5000:
+    bus = ev_emit(bus, "update", ek)
+    ek = ek + 1
+t = test_true(t, "history is capped (was unbounded)", len(bus["history"]) <= 1000)
+t = test_true(t, "...and keeps the newest records", bus["history"][len(bus["history"]) - 1]["data"] == 4999)
+let bus2 = ev_set_history_limit(ev_bus(), 0)
+bus2 = ev_emit(bus2, "x", 1)
+t = test_eq(t, "history limit 0 keeps nothing", len(bus2["history"]), 0)
+fn on_evt(data):
+    return data
+let bus3 = ev_bus()
+bus3 = ev_once(bus3, "e", on_evt)
+bus3 = ev_off(bus3, "e")
+t = test_eq(t, "ev_off also removes once() listeners", len(bus3["listeners"]["__once__e"]), 0)
+
+# ============================================================ datetime
+t = test_nil(t, "dt_human of a non-number is nil", dt_human("x"))
+t = test_eq(t, "dt_human negative is clamped", dt_human(-5), "0ms")
+t = test_eq(t, "dt_human 3700 s", dt_human(3700), "1h 1m")
+let tm = dt_timer_start()
+t = test_true(t, "dt_timer_ms on a running timer does not crash", dt_timer_ms(tm) >= 0)
+
+# ============================================================ nlp
+t = test_eq(t, "tokenize splits on newlines and tabs", len(tokenize("good\nbad\tok")), 3)
+t = test_eq(t, "tokenize drops empty tokens", len(tokenize("a   b")), 2)
+t = test_eq(t, "tokenize of a non-string is empty", len(tokenize(5)), 0)
+
+# ============================================================ math
+fn near(x, y):
+    return abs(x - y) < 0.000001
+t = test_true(t, "atan(1) = pi/4 (was 0.8046)", near(math_atan(1), 0.7853981634))
+t = test_true(t, "asin(1) = pi/2 (was 1.40)", near(math_asin(1), 1.5707963268))
+t = test_true(t, "acos(0) = pi/2", near(math_acos(0), 1.5707963268))
+t = test_true(t, "atan2(1, -1) = 3pi/4 (was 2.337)", near(math_atan2(1, -1), 2.3561944902))
+t = test_true(t, "sin of a huge angle is finite and in range", abs(math_sin(pow(10, 18))) <= 1)
+t = test_nil(t, "asin(2) is nil (was silently clamped)", math_asin(2))
+t = test_nil(t, "acos(-2) is nil", math_acos(-2))
+t = test_true(t, "sin(100)", near(math_sin(100), -0.5063656411))
+t = test_nil(t, "range with step 0 is nil (was an infinite loop)", math_range(0, 5, 0))
+t = test_eq(t, "range counts up", len(math_range(0, 5, 1)), 5)
+t = test_eq(t, "range counts down", len(math_range(5, 0, -1)), 5)
+t = test_eq(t, "range pointing away is empty", len(math_range(0, 5, -1)), 0)
+t = test_nil(t, "range of 10^9 items is refused", math_range(0, 1000000000, 1))
+t = test_nil(t, "factorial(-1) is nil (was 1)", math_factorial(-1))
+t = test_nil(t, "factorial(5.5) is nil", math_factorial(5.5))
+t = test_nil(t, "factorial(171) is nil (overflow)", math_factorial(171))
+t = test_eq(t, "factorial(5)", math_factorial(5), 120)
+t = test_eq(t, "factorial(0)", math_factorial(0), 1)
+t = test_false(t, "is_prime(2.5) is false (was true)", math_is_prime(2.5))
+t = test_true(t, "is_prime(97)", math_is_prime(97))
+t = test_false(t, "is_prime(-7)", math_is_prime(-7))
+t = test_nil(t, "clamp with lo > hi is nil", math_clamp(5, 10, 1))
+t = test_eq(t, "clamp", math_clamp(15, 0, 10), 10)
+t = test_eq(t, "remap with an empty input range does not crash", remap(5, 1, 1, 0, 10), 0)
+t = test_eq(t, "vec3_project onto zero is the zero vector", vec3_project(vec3(1, 2, 3), vec3(0, 0, 0))["x"], 0)
+t = test_nil(t, "vec3_angle with a zero vector is nil (was 90 degrees)", vec3_angle(vec3(0, 0, 0), vec3(1, 0, 0)))
+
+test_run(t)

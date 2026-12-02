@@ -23,6 +23,11 @@
 #                dims are whole non-negative numbers; nothing else
 #   F8 quant     random bits / matrices: nil, or a well-formed finite result
 #   F9 kbrain    random learning rates and data: weights are never NaN or beyond 1e15
+#   F10 phase E  sort: output is ordered and a permutation (numbers and strings); unique has no
+#                duplicates; str_pad/str_repeat give exactly the requested width; is_email never
+#                accepts a space, control character, or a second @; is_numeric accepts exactly the
+#                plain decimal grammar; math atan/asin/acos agree with sin/cos; argparse never
+#                invents options; map literals keep source order; x = push(x, v) never changes an alias
 import "../../packages/test/test.kh"
 import "../../packages/csv_io/csv_io.kh"
 import "../../packages/dotenv/dotenv.kh"
@@ -31,6 +36,11 @@ import "../../packages/fs/fs.kh"
 import "../../packages/quant/quant.kh"
 import "../../packages/kbrain/kbrain.kh"
 import "orm"
+import "../../packages/validation/validation.kh"
+import "../../packages/strings/strings.kh"
+import "../../packages/collections/collections.kh"
+import "../../packages/math/math.kh"
+import "../../packages/argparse/argparse.kh"
 
 let SEED = 1
 let ITERS = 300
@@ -373,6 +383,211 @@ while it < ITERS / 3:
             bad("NaN or huge weights after training: " + str(w) + ", " + str(b))
         if trained["diverged"] and predict(trained, [1]) != nil:
             bad("predict answered for a diverged model")
+    it = it + 1
+
+# ---------------------------------------------------------------- F10 phase E
+CTX = "F10 sort/unique"
+it = 0
+while it < ITERS:
+    let n = rnd(40)
+    let nums = []
+    let strs = []
+    let k = 0
+    while k < n:
+        nums = push(nums, rnd(50) - 25)
+        strs = push(strs, rtext(3))
+        k = k + 1
+    let sn = sort(nums)
+    let ss = sort(strs)
+    if len(sn) != n or len(ss) != n:
+        bad("sort changed the length")
+    else:
+        let j = 1
+        while j < n:
+            if sn[j - 1] > sn[j]:
+                bad("numbers not ordered: " + str(sn))
+            if ss[j - 1] > ss[j]:
+                bad("strings not ordered at " + str(j))
+            j = j + 1
+        # permutation: same sum and same multiset size per value
+        let sum_a = 0
+        let sum_b = 0
+        for v in nums:
+            sum_a = sum_a + v
+        for v in sn:
+            sum_b = sum_b + v
+        if sum_a != sum_b:
+            bad("sort lost or invented an element")
+    let un = unique(nums)
+    let seen = {}
+    for v in un:
+        if has(seen, str(v)):
+            bad("unique left a duplicate: " + str(v))
+        seen[str(v)] = true
+    it = it + 1
+
+CTX = "F10 strings"
+it = 0
+while it < ITERS:
+    let w = rnd(30)
+    let chs = ["0", "ab", "xyz", " ", "é"]
+    let padch = chs[rnd(len(chs))]
+    let base = rtext(10)
+    let left = str_pad_left(base, w, padch)
+    let right = str_pad_right(base, w, padch)
+    let want = len(base)
+    if w > want:
+        want = w
+    if len(left) != want or len(right) != want:
+        bad("pad width wrong: base=" + str(len(base)) + " w=" + str(w) + " pad=[" + padch + "] got " + str(len(left)) + "/" + str(len(right)))
+    let rep = str_repeat(padch, rnd(20))
+    if rep == nil:
+        bad("str_repeat refused a small valid count")
+    it = it + 1
+if str_repeat("a", -1) != nil or str_repeat("a", 1.5) != nil or str_repeat("abcdefghij", 100000000) != nil:
+    bad("str_repeat accepted an invalid or enormous count")
+
+CTX = "F10 validation"
+let MAILCH = ["a", "b", "1", ".", "-", "_", "@", " ", "\n", "\t", "<", ">", "\"", ",", ";", "é", "+", "x"]
+it = 0
+while it < ITERS * 3:
+    let cand = ""
+    let cl = rnd(18)
+    let q = 0
+    while q < cl:
+        cand = cand + MAILCH[rnd(len(MAILCH))]
+        q = q + 1
+    # pure random strings are almost never valid addresses, so half the time give the random text
+    # a valid domain: then is_email's decision depends on the (random) local part alone
+    if rnd(2) == 0:
+        cand = cand + "@example.com"
+    if is_email(cand):
+        let ats = 0
+        let z = 0
+        while z < len(cand):
+            let ch = substring(cand, z, 1)
+            if ch == "@":
+                ats = ats + 1
+            if ch == " " or ch == "\n" or ch == "\t" or ch == "<" or ch == ">" or ch == "\"" or ch == "," or ch == ";":
+                bad("is_email accepted a forbidden character: [" + cand + "]")
+            z = z + 1
+        if ats != 1:
+            bad("is_email accepted " + str(ats) + " @ signs: [" + cand + "]")
+        if contains(cand, "..") or substring(cand, len(cand) - 1, 1) == ".":
+            bad("is_email accepted a bad dot: [" + cand + "]")
+    it = it + 1
+let NUMCH = ["0", "1", "9", ".", "-", "+", "e", "E", " ", ",", "x", "n", "i"]
+it = 0
+while it < ITERS * 3:
+    let nc = ""
+    let nl = rnd(9)
+    let r2 = 0
+    while r2 < nl:
+        nc = nc + NUMCH[rnd(len(NUMCH))]
+        r2 = r2 + 1
+    # independent grammar check: [+-]? (d+ (. d*)? | . d+) ([eE][+-]?d+)?
+    let want_ok = false
+    let i2 = 0
+    let n2 = len(nc)
+    if n2 > 0:
+        if contains("+-", substring(nc, 0, 1)):
+            i2 = 1
+        let dg = 0
+        while i2 < n2 and contains("0123456789", substring(nc, i2, 1)):
+            i2 = i2 + 1
+            dg = dg + 1
+        if i2 < n2 and substring(nc, i2, 1) == ".":
+            i2 = i2 + 1
+            while i2 < n2 and contains("0123456789", substring(nc, i2, 1)):
+                i2 = i2 + 1
+                dg = dg + 1
+        if dg > 0:
+            let ok2 = true
+            if i2 < n2 and contains("eE", substring(nc, i2, 1)):
+                i2 = i2 + 1
+                if i2 < n2 and contains("+-", substring(nc, i2, 1)):
+                    i2 = i2 + 1
+                let ed = 0
+                while i2 < n2 and contains("0123456789", substring(nc, i2, 1)):
+                    i2 = i2 + 1
+                    ed = ed + 1
+                if ed == 0:
+                    ok2 = false
+            want_ok = ok2 and i2 == n2
+    if is_numeric(nc) != want_ok:
+        bad("is_numeric([" + nc + "]) = " + str(is_numeric(nc)) + ", grammar says " + str(want_ok))
+    it = it + 1
+
+CTX = "F10 math"
+it = 0
+while it < ITERS:
+    let ang = (rnd(6000) - 3000) / 1000.0
+    let back = math_atan2(math_sin(ang), math_cos(ang))
+    let diff = abs(back - ang)
+    if diff > 0.0000001 and abs(diff - 6.283185307) > 0.0000001:
+        bad("atan2(sin x, cos x) != x for x=" + str(ang))
+    let u = (rnd(2001) - 1000) / 1000.0
+    if abs(math_sin(math_asin(u)) - u) > 0.0000001 or abs(math_cos(math_acos(u)) - u) > 0.0000001:
+        bad("asin/acos are not inverses at " + str(u))
+    if math_tan(0) != 0:
+        bad("tan(0)")
+    it = it + 1
+if math_asin(1.0000001) != nil or math_acos(-1.5) != nil:
+    bad("asin/acos accepted an argument outside [-1, 1]")
+let rg = math_range(0, 100, rnd(5) + 1)
+if rg == nil:
+    bad("math_range refused a valid range")
+if math_range(0, 10, 0) != nil:
+    bad("math_range accepted step 0")
+
+CTX = "F10 argparse"
+let ap = arg_parser("t")
+ap = add_arg(ap, "--port", 80, "port")
+ap = add_flag(ap, "--verbose", "v")
+let TOK = ["--port", "--verbose", "--nope", "-5", "x", "--", "--port=1", "-h", "--verbose=1", "7"]
+it = 0
+while it < ITERS:
+    let av = []
+    let na = rnd(6)
+    let y = 0
+    while y < na:
+        av = push(av, TOK[rnd(len(TOK))])
+        y = y + 1
+    let pr = parse_args(ap, av)
+    for key in keys(pr):
+        if key != "port" and key != "verbose" and key != "help" and key != "_args" and key != "_errors":
+            bad("argparse invented the option [" + key + "] from " + str(av))
+    it = it + 1
+
+CTX = "F10 language"
+it = 0
+while it < ITERS:
+    let n3 = 1 + rnd(8)
+    let m3 = {}
+    let lit_keys = []
+    let w3 = 0
+    while w3 < n3:
+        let kk = "k" + str(w3)
+        m3[kk] = w3
+        lit_keys = push(lit_keys, kk)
+        w3 = w3 + 1
+    let ks = keys(m3)
+    let w4 = 0
+    while w4 < n3:
+        if ks[w4] != lit_keys[w4]:
+            bad("map keys not in insertion order")
+        w4 = w4 + 1
+    # push never changes an alias
+    let base2 = []
+    let w5 = 0
+    while w5 < rnd(6):
+        base2 = push(base2, w5)
+        w5 = w5 + 1
+    let alias = base2
+    let before_len = len(alias)
+    base2 = push(base2, 99)
+    if len(alias) != before_len or len(base2) != before_len + 1:
+        bad("push changed an alias or lost an element")
     it = it + 1
 
 if FAILS > 0:

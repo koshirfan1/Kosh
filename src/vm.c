@@ -12,6 +12,7 @@
 #include "value.h"
 #include "chunk.h"
 #include "interpreter.h"
+#include "kosh_stdlib.h"
 
 /* ══════════════════════════════════════════════════════════════
    KoshFunction registry
@@ -341,6 +342,7 @@ static InterpretResult run_loop(VM *vm, int initial_frame_count) {
 
         case OP_NEGATE_NUM: {
             Value v = pop(vm);
+            if (v.type != VAL_NUMBER) { value_free(v); TRY_ERR("Operand of unary '-' must be a number"); }
             push(vm, value_number(-v.as.number));
             break;
         }
@@ -389,10 +391,33 @@ static InterpretResult run_loop(VM *vm, int initial_frame_count) {
             break;
         }
 
+/* Arithmetic and ordering used to read `.as.number` WITHOUT checking the operand types, so a string,
+ * bool, nil or array was reinterpreted as a double made of its pointer bits: "a" - "b" gave
+ * -1.5e-322, 5 / "x" gave inf, true < 3 and [1] < [2] gave true, and "b" < "a" depended on where the
+ * strings happened to be allocated (so sorting strings was random). Operands are checked now. */
 #define NUMERIC_OP(result_fn, op_sym)                                    \
     do {                                                                  \
         Value b = pop(vm), a = pop(vm);                                  \
+        if (a.type != VAL_NUMBER || b.type != VAL_NUMBER) {              \
+            value_free(a); value_free(b);                                \
+            TRY_ERR("Operands must be two numbers");                     \
+        }                                                                 \
         push(vm, result_fn(a.as.number op_sym b.as.number));             \
+        value_free(a); value_free(b);                                    \
+    } while (0)
+
+/* ordering: two numbers, or two strings compared byte by byte (lexicographically) */
+#define ORDER_OP(op_sym)                                                  \
+    do {                                                                  \
+        Value b = pop(vm), a = pop(vm);                                  \
+        if (a.type == VAL_NUMBER && b.type == VAL_NUMBER) {              \
+            push(vm, value_bool(a.as.number op_sym b.as.number));        \
+        } else if (a.type == VAL_STRING && b.type == VAL_STRING) {       \
+            push(vm, value_bool(strcmp(a.as.string, b.as.string) op_sym 0)); \
+        } else {                                                          \
+            value_free(a); value_free(b);                                \
+            TRY_ERR("Can only compare two numbers or two strings");      \
+        }                                                                 \
         value_free(a); value_free(b);                                    \
     } while (0)
 
@@ -400,6 +425,7 @@ static InterpretResult run_loop(VM *vm, int initial_frame_count) {
         case OP_MUL: NUMERIC_OP(value_number, *); break;
         case OP_DIV: {
             Value b = pop(vm), a = pop(vm);
+            if (a.type != VAL_NUMBER || b.type != VAL_NUMBER) { value_free(a); value_free(b); TRY_ERR("Operands must be two numbers"); }
             if (b.as.number == 0.0) { value_free(a); value_free(b); TRY_ERR("Division by zero"); }
             push(vm, value_number(a.as.number / b.as.number));
             value_free(a); value_free(b);
@@ -407,6 +433,7 @@ static InterpretResult run_loop(VM *vm, int initial_frame_count) {
         }
         case OP_MOD: {
             Value b = pop(vm), a = pop(vm);
+            if (a.type != VAL_NUMBER || b.type != VAL_NUMBER) { value_free(a); value_free(b); TRY_ERR("Operands must be two numbers"); }
             if (b.as.number == 0.0) { value_free(a); value_free(b); TRY_ERR("Modulo by zero"); }
             push(vm, value_number(fmod(a.as.number, b.as.number)));
             value_free(a); value_free(b);
@@ -414,10 +441,10 @@ static InterpretResult run_loop(VM *vm, int initial_frame_count) {
         }
         case OP_EQ:  { Value b=pop(vm),a=pop(vm); push(vm,value_bool( vm_values_equal(a,b))); value_free(a); value_free(b); break; }
         case OP_NEQ: { Value b=pop(vm),a=pop(vm); push(vm,value_bool(!vm_values_equal(a,b))); value_free(a); value_free(b); break; }
-        case OP_LT:  NUMERIC_OP(value_bool, <);  break;
-        case OP_LE:  NUMERIC_OP(value_bool, <=); break;
-        case OP_GT:  NUMERIC_OP(value_bool, >);  break;
-        case OP_GE:  NUMERIC_OP(value_bool, >=); break;
+        case OP_LT:  ORDER_OP(<); break;
+        case OP_LE:  ORDER_OP(<=); break;
+        case OP_GT:  ORDER_OP(>); break;
+        case OP_GE:  ORDER_OP(>=); break;
 
         case OP_PRINT: {
             /* pop() transfers ownership — release it after printing, or
@@ -939,13 +966,47 @@ static InterpretResult run_loop(VM *vm, int initial_frame_count) {
         case OP_MAKE_MAP_WIDE: {
             int pairs = (op == OP_MAKE_MAP) ? READ_BYTE() : READ_SHORT();
             Value map = value_map_empty();
-            for (int i = 0; i < pairs; i++) {
-                Value val = pop(vm);
-                Value key = pop(vm);
-                map_set(&map, key.as.string, val);
-                value_free(key);
+            /* The stack holds k0 v0 k1 v1 ... with the LAST pair on top, so popping
+             * inserts the pairs backwards. That made every literal enumerate in
+             * reverse ({"a":1,"b":2} had keys [b, a], json_encode wrote b first) and made
+             * a duplicate key keep its FIRST value in the VM while the tree-walking
+             * interpreter kept the last. Pop into a buffer, then insert front to back. */
+            Value *kv = pairs ? malloc(sizeof(Value) * 2 * (size_t)pairs) : NULL;
+            for (int i = pairs - 1; i >= 0; i--) {
+                kv[2 * i + 1] = pop(vm);
+                kv[2 * i]     = pop(vm);
             }
+            for (int i = 0; i < pairs; i++) {
+                map_set(&map, kv[2 * i].as.string, kv[2 * i + 1]);
+                value_free(kv[2 * i]);
+            }
+            free(kv);
             push(vm, map);
+            break;
+        }
+
+        case OP_PUSH_SELF_FAST: {
+            Value callee = peek(vm, 2);
+            Value *pargs = vm->stack_top - 2;
+            if (callee.type == VAL_NATIVE && callee.as.native.function == fn_push &&
+                pargs[0].type == VAL_ARRAY && pargs[0].as.obj && pargs[0].as.obj->ref_count == 2 &&
+                frame->ip[0] == OP_CALL && frame->ip[1] == 2) {
+                Obj *o = pargs[0].as.obj;
+                if (o->as.array.count >= o->as.array.capacity) {
+                    int ncap = o->as.array.capacity < 4 ? 4 : o->as.array.capacity * 2;
+                    Value *ni = realloc(o->as.array.items, sizeof(Value) * (size_t)ncap);
+                    if (!ni) TRY_ERR("Out of memory");
+                    o->as.array.items = ni;
+                    o->as.array.capacity = ncap;
+                }
+                o->as.array.items[o->as.array.count++] = value_copy(pargs[1]);
+                Value result = value_copy(pargs[0]);
+                value_free(pop(vm));      /* the pushed value */
+                value_free(pop(vm));      /* the array reference */
+                value_free(pop(vm));      /* the push function */
+                push(vm, result);
+                frame->ip += 2;           /* skip the OP_CALL 2 that would have copied */
+            }
             break;
         }
 

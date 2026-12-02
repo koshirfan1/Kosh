@@ -78,6 +78,9 @@ fn math_min(a, b):
     return b
 
 fn math_clamp(val, lo, hi):
+    # lo > hi has no sensible answer (it used to return hi silently): nil
+    if lo > hi:
+        return nil
     return math_max(lo, math_min(hi, val))
 
 fn math_sign(n):
@@ -100,7 +103,8 @@ fn math_lcm(a, b):
     return math_abs(a * b) / math_gcd(a, b)
 
 fn math_is_prime(n):
-    if n < 2:
+    # only whole numbers can be prime (2.5 used to be "prime")
+    if type(n) != "number" or n != floor(n) or n < 2:
         return false
     if n == 2:
         return true
@@ -125,20 +129,42 @@ fn math_mean(arr):
     return math_sum(arr) / len(arr)
 
 fn math_factorial(n):
-    if n <= 1:
-        return 1
-    return n * math_factorial(n - 1)
+    # whole numbers 0..170 only: 171! overflows a double (it used to return inf),
+    # negatives returned 1, 5.5 returned a nonsense product, and a huge n recursed
+    # until the stack overflowed. Iterative now; nil for anything else.
+    if type(n) != "number" or n != floor(n) or n < 0 or n > 170:
+        return nil
+    let r = 1
+    let i = 2
+    while i <= n:
+        r = r * i
+        i = i + 1
+    return r
 
 fn math_range(start, stop, step):
+    # step 0 (or a step pointing away from stop) used to loop forever and eat all memory;
+    # a range of more than 10,000,000 items is refused for the same reason
+    if type(start) != "number" or type(stop) != "number" or type(step) != "number" or step == 0:
+        return nil
+    if (step > 0 and start >= stop) or (step < 0 and start <= stop):
+        return []
+    let count = (stop - start) / step
+    if count > 10000000:
+        return nil
     let arr = []
     let i = start
-    while i < stop:
-        arr = push(arr, i)
-        i = i + step
+    if step > 0:
+        while i < stop:
+            arr = push(arr, i)
+            i = i + step
+    else:
+        while i > stop:
+            arr = push(arr, i)
+            i = i + step
     return arr
 
 # ─────────────────────────────────────────────────────────────
-# TRIG  (Taylor series — no C trig dependency)
+# TRIG  (libm natives)
 # ─────────────────────────────────────────────────────────────
 
 fn math_deg(rad):
@@ -147,76 +173,43 @@ fn math_deg(rad):
 fn math_rad(deg):
     return deg * DEG2RAD
 
+# v2.1: these call the C library (libm) through the natives _sin/_cos/...: exact to double
+# precision. The old pure-Kosh Taylor series was up to 10% wrong near |x| = 1 (asin(1) = 1.40,
+# atan(1) = 0.8046, atan2 off by 1%) and _norm_angle looped forever on huge angles.
+# Domain errors return nil instead of a made-up number: math_asin(2) and math_acos(2) used to
+# be silently clamped to +/-1; non-finite arguments also give nil.
+
 fn _norm_angle(x):
-    while x > PI:
-        x = x - TAU
-    while x < 0 - PI:
-        x = x + TAU
-    return x
+    # kept for compatibility: wraps an angle into [-PI, PI]
+    if type(x) != "number":
+        return nil
+    return _atan2(_sin(x), _cos(x))
 
 fn math_sin(x):
-    x = _norm_angle(x)
-    let r = x
-    let t = x
-    let i = 1
-    while i <= 8:
-        t = 0 - t * x * x / ((2 * i) * (2 * i + 1))
-        r = r + t
-        i = i + 1
-    return r
+    return _sin(x)
 
 fn math_cos(x):
-    return math_sin(x + PI / 2.0)
+    return _cos(x)
 
 fn math_tan(x):
-    let c = math_cos(x)
+    let c = _cos(x)
+    if c == nil:
+        return nil
     if math_abs(c) < EPSILON:
         return INF
-    return math_sin(x) / c
+    return _sin(x) / c
 
 fn math_asin(x):
-    x = math_clamp(x, 0 - 1.0, 1.0)
-    let r = x
-    let t = x
-    let i = 1
-    while i <= 10:
-        let num = (2 * i - 1)
-        let den = (2 * i)
-        t = t * (num * num) * x * x / (den * (den + 1))
-        r = r + t
-        i = i + 1
-    return r
+    return _asin(x)
 
 fn math_acos(x):
-    return PI / 2.0 - math_asin(x)
+    return _acos(x)
 
 fn math_atan(x):
-    if math_abs(x) > 1.0:
-        if x > 0:
-            return PI / 2.0 - math_atan(1.0 / x)
-        return 0 - PI / 2.0 + math_atan(1.0 / math_abs(x))
-    let r = x
-    let t = x
-    let i = 1
-    while i <= 12:
-        t = 0 - t * x * x
-        r = r + t / (2 * i + 1)
-        i = i + 1
-    return r
+    return _atan(x)
 
 fn math_atan2(y, x):
-    if math_abs(x) < EPSILON:
-        if y > 0:
-            return PI / 2.0
-        if y < 0:
-            return 0 - PI / 2.0
-        return 0
-    let a = math_atan(y / x)
-    if x < 0:
-        if y >= 0:
-            return a + PI
-        return a - PI
-    return a
+    return _atan2(y, x)
 
 # ─────────────────────────────────────────────────────────────
 # VEC2  {x, y}
@@ -323,11 +316,18 @@ fn vec3_reflect(v, normal):
     return vec3_sub(v, vec3_scale(normal, d))
 
 fn vec3_angle(a, b):
+    # undefined for a zero-length vector (it used to answer 90 degrees): nil
+    if vec3_len_sq(a) == 0 or vec3_len_sq(b) == 0:
+        return nil
     let d = math_clamp(vec3_dot(vec3_norm(a), vec3_norm(b)), 0 - 1.0, 1.0)
     return math_acos(d)
 
 fn vec3_project(v, onto):
-    let d = vec3_dot(v, onto) / vec3_len_sq(onto)
+    # projecting onto a zero vector used to crash (division by zero): the zero vector
+    let l = vec3_len_sq(onto)
+    if l == 0:
+        return vec3(0, 0, 0)
+    let d = vec3_dot(v, onto) / l
     return vec3_scale(onto, d)
 
 fn vec3_eq(a, b):
@@ -643,6 +643,9 @@ fn bezier(p0, p1, p2, p3, t):
     return u*u*u*p0 + 3.0*u*u*t*p1 + 3.0*u*t*t*p2 + t*t*t*p3
 
 fn remap(val, in_lo, in_hi, out_lo, out_hi):
+    # an empty input range used to crash (division by zero): answer out_lo
+    if in_hi == in_lo:
+        return out_lo
     let t = (val - in_lo) / (in_hi - in_lo)
     return lerp(out_lo, out_hi, t)
 

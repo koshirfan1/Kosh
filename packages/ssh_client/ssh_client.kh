@@ -1,29 +1,107 @@
-# Kosh SSH Client Package
+# Kosh SSH client package v2.0.0
 # Usage: import "ssh_client"
 #
-# ┌──────────────────────────────────────────────────────────────────────────┐
-# │  STATUS: EXPERIMENTAL — NOT IMPLEMENTED                                  │
-# │  No SSH protocol code exists yet.                                        │
-# │  Every function below reports failure instead of pretending to work.     │
-# └──────────────────────────────────────────────────────────────────────────┘
+#   let c = ssh_client_opts("server.example.com", "deploy", {"identity": "/home/me/.ssh/id_ed25519"})
+#   let out = ssh_exec(c, "uptime")                       # stdout as a string, or nil on failure
+#   let r = ssh_run(c, "ls /nope")                        # full result: ok, exit_code, stdout, stderr, error
+#   ssh_exec_args(c, ["tar", "czf", "/tmp/x.tgz", user_supplied_dir])     # every argument is quoted for you
 #
-# (Before version 1.0.1 these functions printed a line and returned success, so
-# a program would believe a remote command had run when nothing had happened.)
+# This is a REAL implementation: it runs the system OpenSSH client (`ssh`), which must be installed
+# (Linux / macOS: yes; Windows 10+: "OpenSSH Client" optional feature, normally on).
 #
+# Security:
+#   - KEY authentication only. Passwords are not supported (a password in a script is a leak); ssh
+#     never prompts (BatchMode). Use an identity file or an ssh-agent.
+#   - The server's host key is CHECKED: a host that is not in your known_hosts, or whose key CHANGED, is
+#     refused. {"accept_new": true} trusts a host the first time you see it (trust on first use);
+#     {"known_hosts": "path"} uses a specific file. There is no switch to turn checking off.
+#   - Host and user names are validated (they cannot become ssh options); nothing goes through a local
+#     shell; agent / X11 / port forwarding are off; your ~/.ssh/config is NOT read unless
+#     {"use_ssh_config": true}.
+#   - The REMOTE shell interprets the command string. If any part of it comes from a user, build it with
+#     ssh_exec_args (quotes each argument) instead of string concatenation, or you have a remote
+#     command injection hole.
+#   - Timeouts: 10 s to connect, 60 s total (timeout_s), output capped at 4 MB (max_bytes).
+#
+# Client options: "port" (default 22), "identity", "known_hosts", "accept_new", "use_ssh_config",
+#                 "timeout_s", "connect_s", "max_bytes", "stdin" (text fed to the remote command)
+#
+# Limits: no interactive sessions or terminals (-T), no file transfer here (use sftp:// with the ftp
+# package), no password login, and the exit code of the remote command is the only status you get.
 
 fn ssh_is_implemented():
-    return false
+    return true
 
+fn _ssh_name_ok(s, extra):
+    if type(s) != "string" or len(s) < 1 or len(s) > 253 or substring(s, 0, 1) == "-":
+        return false
+    let ok = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" + extra
+    let i = 0
+    while i < len(s):
+        if not contains(ok, substring(s, i, 1)):
+            return false
+        i = i + 1
+    return true
+
+# ssh_client_opts(host, user, opts) -> client, or nil when host / user / options are invalid
+fn ssh_client_opts(host, user, opts):
+    if not _ssh_name_ok(host, ".-:_"):
+        print "[ssh] invalid host name"
+        return nil
+    if not _ssh_name_ok(user, "._-") or len(user) > 64:
+        print "[ssh] invalid user name"
+        return nil
+    if opts == nil:
+        opts = {}
+    let port = 22
+    if has(opts, "port"):
+        port = opts["port"]
+        if type(port) != "number" or port != floor(port) or port < 1 or port > 65535:
+            print "[ssh] port must be a whole number from 1 to 65535"
+            return nil
+    return {"host": host, "user": user, "port": port, "opts": opts, "implemented": true}
+
+# Kept for the old signature: the third argument used to be a password. It is ignored (and a
+# non-nil value is reported), because password login is not supported.
 fn ssh_client(host, user, pass):
-    return {
-        "host": host,
-        "user": user,
-        "pass": pass,
-        "implemented": false
-    }
+    if pass != nil:
+        print "[ssh] passwords are not supported: use ssh_client_opts(host, user, {\"identity\": \"path/to/key\"})"
+    return ssh_client_opts(host, user, {})
 
-# Always returns nil (no output): no command is run anywhere. It does not
-# invent output, and it never prints the command or the credentials.
-fn ssh_exec(client, cmd):
-    print "[ssh] NOT IMPLEMENTED: ssh_exec() did nothing. This package is a placeholder; no SSH code exists yet, so no remote command was run."
+fn ssh_run(client, command):
+    if client == nil:
+        return {"ok": false, "exit_code": -1, "stdout": "", "stderr": "", "error": "no client"}
+    let identity = nil
+    if has(client["opts"], "identity"):
+        identity = client["opts"]["identity"]
+    return _ssh_exec(client["host"], client["port"], client["user"], identity, command, client["opts"])
+
+# stdout on success (exit code 0), otherwise nil and the reason is printed
+fn ssh_exec(client, command):
+    let r = ssh_run(client, command)
+    if r["ok"]:
+        return r["stdout"]
+    if r["error"] != "":
+        print "[ssh] failed: " + r["error"]
+    else:
+        print "[ssh] the command exited with status " + str(r["exit_code"]) + ": " + trim(r["stderr"])
     return nil
+
+# POSIX-shell single quoting: 'it'\''s'
+fn ssh_quote(arg):
+    return "'" + str_replace(str(arg), "'", "'\\''") + "'"
+
+# Runs the program `args[0]` with the remaining arguments, each one quoted, so values from users
+# cannot add commands, pipes, redirections or substitutions.
+fn ssh_exec_args(client, args):
+    if type(args) != "array" or len(args) == 0:
+        print "[ssh] ssh_exec_args needs a non-empty array: [program, arg1, ...]"
+        return nil
+    let cmd = ""
+    let first = true
+    for a in args:
+        if not first:
+            cmd = cmd + " "
+        first = false
+        cmd = cmd + ssh_quote(a)
+    return ssh_exec(client, cmd)

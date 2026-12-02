@@ -1,9 +1,44 @@
-# ssh_client is an EXPERIMENTAL placeholder: no SSH code exists.
+# ssh_client package: offline unit tests (no server needed). Real sessions against a private sshd (keys,
+# host-key checking, quoting, timeouts) are tested in tests/security/test_ssh.py.
 import "../packages/ssh_client/ssh_client.kh"
 import "../packages/test/test.kh"
+import "../packages/strings/strings.kh"
 
-let t = test_suite("SSH (experimental placeholder)")
-let client = ssh_client("server.com", "root", "secret")
-t = test_false(t, "ssh_is_implemented() is false", ssh_is_implemented())
-t = test_nil(t, "ssh_exec returns nil: no output is invented", ssh_exec(client, "ls -la"))
+let t = test_suite("SSH client package (offline)")
+t = test_true(t, "ssh_is_implemented() is true", ssh_is_implemented())
+let c = ssh_client_opts("example.com", "deploy", {"port": 2222})
+t = test_eq(t, "host kept", c["host"], "example.com")
+t = test_eq(t, "port kept", c["port"], 2222)
+t = test_eq(t, "default port is 22", ssh_client_opts("h", "u", {})["port"], 22)
+t = test_nil(t, "host starting with - (ssh option injection) refused", ssh_client_opts("-oProxyCommand=id", "u", {}))
+t = test_nil(t, "host with a space refused", ssh_client_opts("a b", "u", {}))
+t = test_nil(t, "host with a slash refused", ssh_client_opts("a/b", "u", {}))
+t = test_nil(t, "empty host refused", ssh_client_opts("", "u", {}))
+t = test_nil(t, "user starting with - refused", ssh_client_opts("h", "-oFoo", {}))
+t = test_nil(t, "user with a space refused", ssh_client_opts("h", "a b", {}))
+t = test_nil(t, "user longer than 64 refused", ssh_client_opts("h", str_repeat("a", 65), {}))
+t = test_nil(t, "port 0 refused", ssh_client_opts("h", "u", {"port": 0}))
+t = test_nil(t, "fractional port refused", ssh_client_opts("h", "u", {"port": 22.5}))
+t = test_not_nil(t, "the legacy 3-argument form still builds a client (password ignored)", ssh_client("h", "u", nil))
+# quoting
+t = test_eq(t, "ssh_quote plain", ssh_quote("abc"), "'abc'")
+t = test_eq(t, "ssh_quote with a space", ssh_quote("a b"), "'a b'")
+t = test_eq(t, "ssh_quote escapes a single quote", ssh_quote("it's"), "'it'\\''s'")
+t = test_eq(t, "ssh_quote neutralises $(...) and ;", ssh_quote("$(id); rm"), "'$(id); rm'")
+t = test_eq(t, "ssh_quote of a number", ssh_quote(5), "'5'")
+t = test_nil(t, "ssh_exec_args needs a non-empty array", ssh_exec_args(c, []))
+# natives refuse bad input without connecting
+let r1 = _ssh_exec("-oProxyCommand=id", 22, "u", nil, "id", {})
+t = test_false(t, "native: host that is an ssh option", r1["ok"])
+let r2 = _ssh_exec("127.0.0.1", 22, "-oFoo", nil, "id", {})
+t = test_false(t, "native: user that is an ssh option", r2["ok"])
+let r3 = _ssh_exec("127.0.0.1", 22, "u", nil, "", {})
+t = test_false(t, "native: empty command", r3["ok"])
+let r4 = _ssh_exec("127.0.0.1", 0, "u", nil, "id", {})
+t = test_false(t, "native: port 0", r4["ok"])
+# nothing listens on port 1: fails at once with a reason
+let dead = ssh_client_opts("127.0.0.1", "u", {"port": 1, "connect_s": 2, "timeout_s": 5})
+let r5 = ssh_run(dead, "id")
+t = test_false(t, "connection refused is reported as failure", r5["ok"])
+t = test_nil(t, "ssh_exec is nil on failure", ssh_exec(dead, "id"))
 test_run(t)

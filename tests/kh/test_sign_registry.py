@@ -58,6 +58,8 @@ try:
 
     rc, out = run("sign", keyfile)
     check("sign works while no key is configured, and tells you what to paste", rc == 0 and pub in out and os.path.exists(sig), out)
+    first_serial = int(open(sig).read().split()[0])
+    check("the .sig file is '<serial> <128 hex>'", re.fullmatch(r"\d+ [0-9a-f]{128}\n", open(sig).read()) is not None, open(sig).read())
     rc, out = run("verify", pub)
     check("verify with the explicit public key passes", rc == 0 and "OK" in out, out)
 
@@ -76,6 +78,23 @@ try:
     rc, out = run("sign", keyfile)
     rc2, out2 = run("check")
     check("re-signing fixes it", rc == 0 and rc2 == 0, out + out2)
+    second_serial = int(open(sig).read().split()[0])
+    check("each signing raises the serial", second_serial > first_serial, (first_serial, second_serial))
+    rc, out = run("sign", keyfile, "--serial", str(second_serial))
+    check("sign refuses a serial that is not higher (kh would call it a rollback)", rc != 0 and int(open(sig).read().split()[0]) == second_serial, out)
+    rc, out = run("sign", keyfile, "--serial", str(second_serial + 100))
+    check("sign accepts an explicit higher serial", rc == 0 and int(open(sig).read().split()[0]) == second_serial + 100, out)
+    # editing the serial in the file must break the signature (it is signed too)
+    parts = open(sig).read().split()
+    open(sig, "w").write("%d %s\n" % (int(parts[0]) + 1, parts[1]))
+    rc, out = run("verify")
+    check("a serial edited in the .sig file invalidates it", rc != 0, out)
+    open(sig, "w").write("%s %s\n" % tuple(parts))
+    old_format = parts[1] + "\n"
+    open(sig, "w").write(old_format)
+    rc, out = run("verify")
+    check("the old format (signature only, no serial) is rejected", rc != 0, out)
+    run("sign", keyfile, "--serial", str(second_serial + 200))
 
     os.remove(sig)
     rc, out = run("check")

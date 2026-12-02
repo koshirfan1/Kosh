@@ -13,6 +13,9 @@
 # SUITE
 # ─────────────────────────────────────────────────────────────
 
+# true: test_run() exits with status 1 when any assertion failed (see test_run)
+let TEST_EXIT_ON_FAIL = true
+
 fn test_suite(name):
     return {
         "name":    name,
@@ -109,6 +112,12 @@ fn test_run(t):
     let total = t["passed"] + t["failed"] + t["skipped"]
     print "  " + str(t["passed"]) + "/" + str(total) + " passed   |   " + str(t["failed"]) + " failed   |   " + str(t["skipped"]) + " skipped"
     print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    # A standalone test file must FAIL THE PROCESS when an assertion failed. test_run used to
+    # only return false, which a script's last line ignores, so every `./kosh tests/test_x.kh`
+    # exited 0 even with failing assertions and CI could not see them. A runner that wants to
+    # run several suites and aggregate (tests/run_all.kh) sets TEST_EXIT_ON_FAIL = false.
+    if t["failed"] > 0 and TEST_EXIT_ON_FAIL:
+        exit(1)
     return t["failed"] == 0
 
 fn test_summary(t):

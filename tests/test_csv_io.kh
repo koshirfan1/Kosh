@@ -70,4 +70,13 @@ t = test_eq(t, "missing cell is empty", split(un, "\r\n")[1], "1,")
 remove_file("tests/_csv_rt.csv")
 remove_file("tests/_csv_short.csv")
 
+
+# ---- column order (maps keep insertion order now) --------------------------------------------
+let ord_csv = csv_stringify([{"name": "Ann", "age": 30, "city": "X"}])
+t = test_eq(t, "columns follow the first row's key order", split(ord_csv, "\r\n")[0], "name,age,city")
+let sel = csv_stringify_opts([{"name": "Ann", "age": 30, "city": "X"}, {"name": "Bob", "age": 5}], {"columns": ["city", "name"]})
+t = test_eq(t, "explicit columns choose and order the output", split(sel, "\r\n")[0], "city,name")
+t = test_eq(t, "explicit columns: row 1", split(sel, "\r\n")[1], "X,Ann")
+t = test_eq(t, "explicit columns: a missing key is an empty cell", split(sel, "\r\n")[2], ",Bob")
+
 test_run(t)

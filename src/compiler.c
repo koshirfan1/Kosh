@@ -268,6 +268,9 @@ static void compiler_state_init(CompilerState *c, KoshFunction *fn,
    ══════════════════════════════════════════════════════════════ */
 static void compile_expr(AstNode *node);
 static void compile_stmt(AstNode *node);
+/* set by the `x = push(x, v)` statement just before compiling its call; consumed (and cleared)
+ * by the very next AST_CALL so nested calls never see it */
+static int g_push_fast_pending = 0;
 static void compile_block(AstNodeList *stmts, int line);
 static void emit_name_op(uint8_t narrow, uint8_t wide, const char *name, int line);
 
@@ -628,6 +631,19 @@ static int fold_constant_comparison(AstOp op, AstNode *L, AstNode *R, int *out) 
     }
 }
 
+/* true for `x = push(x, v)` where `push` is not a local/upvalue (so it is the global/built-in) */
+static int is_self_push_assignment(AstNode *node) {
+    AstNode *val = node->data.assignment.value;
+    if (!val || val->type != AST_CALL || !val->data.call.callee || strcmp(val->data.call.callee, "push") != 0)
+        return 0;
+    if (resolve_local(current, "push") >= 0 || resolve_upvalue(current, "push") >= 0)
+        return 0;
+    AstNodeList *a0 = val->data.call.arguments;
+    AstNodeList *a1 = a0 ? a0->next : NULL;
+    return a0 && a1 && !a1->next && a0->node && a0->node->type == AST_IDENTIFIER &&
+           a0->node->data.name && strcmp(a0->node->data.name, node->data.assignment.var_name) == 0;
+}
+
 static void compile_expr(AstNode *node) {
     if (!node) { emit(OP_NIL, 0); return; }
     int line = node->line;
@@ -814,6 +830,8 @@ static void compile_expr(AstNode *node) {
 
     /* ── Function call ── */
     case AST_CALL: {
+        int push_fast = g_push_fast_pending;
+        g_push_fast_pending = 0;
         /* Push callee — check local first (a parameter/local holding a
            function value), then fall back to global, exactly like a
            plain AST_IDENTIFIER read. Without this, calling a function
@@ -841,13 +859,16 @@ static void compile_expr(AstNode *node) {
             compile_expr(arg->node);
             argc++;
         }
+        if (push_fast && argc == 2) emit(OP_PUSH_SELF_FAST, line);
         emit2(OP_CALL, (uint8_t)argc, line);
         break;
     }
 
     /* ── Assignment used as expression  (x = value) ── */
     case AST_ASSIGNMENT: {
+        g_push_fast_pending = is_self_push_assignment(node);
         compile_expr(node->data.assignment.value);
+        g_push_fast_pending = 0;
         const char *name = node->data.assignment.var_name;
         int slot = resolve_local(current, name);
         if (slot >= 0) {
@@ -1037,7 +1058,12 @@ static void compile_stmt(AstNode *node) {
 
     /* ── x = expr (standalone assignment statement) ── */
     case AST_ASSIGNMENT: {
+        /* `x = push(x, v)` as a statement: emit OP_PUSH_SELF_FAST between the arguments and the
+         * OP_CALL so the VM can append in place when x is the array's only holder (see chunk.h). */
+        int self_push = is_self_push_assignment(node);
+        g_push_fast_pending = self_push;
         compile_expr(node->data.assignment.value);
+        g_push_fast_pending = 0;
         const char *name = node->data.assignment.var_name;
         int slot = resolve_local(current, name);
         if (slot >= 0) {

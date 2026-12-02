@@ -1,6 +1,6 @@
 {
   "name": "events",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Event emitter system: on, emit, once, off, history — built for Kosh Engine game events",
   "author": "koshirfan1",
   "developer": "Irfan Khan",

@@ -1,10 +1,51 @@
-# smtp is an EXPERIMENTAL placeholder: it can not send email.
+# smtp package: offline unit tests (no server needed). Real delivery against aiosmtpd (STARTTLS, AUTH,
+# header injection, UTF-8) is tested in tests/security/test_ftp_smtp.py.
 import "../packages/smtp/smtp.kh"
 import "../packages/test/test.kh"
+import "../packages/strings/strings.kh"
 
-let t = test_suite("SMTP (experimental placeholder)")
-let cfg = smtp_config("smtp.gmail.com", 587, "user@gmail.com", "secret")
-t = test_eq(t, "host kept", cfg["host"], "smtp.gmail.com")
-t = test_false(t, "smtp_is_implemented() is false", smtp_is_implemented())
-t = test_false(t, "send_email returns FALSE: no email was sent", send_email(cfg, "target@example.com", "Test", "Hello World"))
+let t = test_suite("SMTP package (offline)")
+let cfg = smtp_config("smtp.example.com", 587, "ann@example.com", "TOP-SECRET-PW")
+t = test_true(t, "smtp_is_implemented() is true", smtp_is_implemented())
+t = test_eq(t, "host kept", cfg["host"], "smtp.example.com")
+t = test_eq(t, "the password is masked", cfg["pass"], "****")
+t = test_false(t, "the password is nowhere in the printed config", contains(str(cfg), "TOP-SECRET-PW"))
+t = test_nil(t, "host with a slash refused", smtp_config("a/b", 25, "u", "p"))
+t = test_nil(t, "host with an @ refused", smtp_config("a@b", 25, "u", "p"))
+t = test_nil(t, "port 0 refused", smtp_config("h", 0, "u", "p"))
+t = test_nil(t, "port 99999 refused", smtp_config("h", 99999, "u", "p"))
+t = test_nil(t, "user with a colon refused", smtp_config("h", 25, "a:b", "p"))
+t = test_nil(t, "password with CR/LF refused", smtp_config("h", 25, "u", "p\r\nQUIT"))
+
+# message composition
+let m = _smtp_message("a@b.cc", ["c@d.ee", "f@g.hh"], "Hello", "Hi")
+t = test_contains_str(t, "From header", m, "From: a@b.cc\r\n")
+t = test_contains_str(t, "To header lists every recipient", m, "To: c@d.ee, f@g.hh\r\n")
+t = test_contains_str(t, "plain ASCII subject is kept", m, "Subject: Hello\r\n")
+t = test_contains_str(t, "body is base64", m, "Content-Transfer-Encoding: base64\r\n\r\nSGk=\r\n")
+t = test_false(t, "no bare LF in the message", contains(str_replace(m, "\r\n", ""), "\n"))
+let u = _smtp_message("a@b.cc", ["c@d.ee"], "Salām ✓", "x")
+t = test_contains_str(t, "a non-ASCII subject becomes an RFC 2047 encoded word", u, "Subject: =?UTF-8?B?")
+t = test_nil(t, "subject with CRLF refused", _smtp_message("a@b.cc", ["c@d.ee"], "hi\r\nBcc: x@y.zz", "b"))
+t = test_nil(t, "recipient with LF refused", _smtp_message("a@b.cc", ["c@d.ee\nBcc: x@y.zz"], "s", "b"))
+t = test_nil(t, "sender with CR refused", _smtp_message("a@b.cc\rX: y", ["c@d.ee"], "s", "b"))
+# long bodies wrap at 76 characters
+let long = _smtp_message("a@b.cc", ["c@d.ee"], "s", str_repeat("x", 500))
+let lines = split(long, "\r\n")
+let longest = 0
+for l in lines:
+    if len(l) > longest:
+        longest = len(l)
+t = test_true(t, "no line is longer than 78 characters (RFC 5322)", longest <= 78)
+
+# sending is refused before any connection for bad input
+t = test_false(t, "empty recipient list", send_email_from(cfg, "ann@example.com", [], "s", "b", {}))
+t = test_false(t, "recipient with a space", send_email(cfg, "a b@c.dd", "s", "b"))
+t = test_false(t, "recipient list not an array", send_email_from(cfg, "ann@example.com", "x@y.zz", "s", "b", {}))
+t = test_false(t, "non-string subject", send_email(cfg, "x@y.zz", 5, "b"))
+t = test_false(t, "send_email without a configured user", send_email(smtp_config("h", 25, nil, nil), "x@y.zz", "s", "b"))
+let dead = smtp_config_opts("127.0.0.1", 1, "ann@example.com", "p", {"allow_plaintext": true, "connect_s": 2, "timeout_s": 5})
+let r = smtp_try_send(dead, "ann@example.com", ["bob@example.org"], "s", "b", {})
+t = test_false(t, "connection refused is reported as failure", r["ok"])
+t = test_true(t, "...with a reason", len(r["error"]) > 0)
 test_run(t)

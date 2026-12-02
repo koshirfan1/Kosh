@@ -42,6 +42,16 @@ void fn_base64_decode_to_file(Value *result, Interpreter *interp, int argc, Valu
 void fn_remove_file(Value *result, Interpreter *interp, int argc, Value *args);
 void fn_write_file_atomic(Value *result, Interpreter *interp, int argc, Value *args);
 void fn_path_real(Value *result, Interpreter *interp, int argc, Value *args);
+void fn_base64_encode(Value *result, Interpreter *interp, int argc, Value *args);
+void fn_file_lock(Value *result, Interpreter *interp, int argc, Value *args);
+void fn_file_unlock(Value *result, Interpreter *interp, int argc, Value *args);
 void fn_file_mode(Value *result, Interpreter *interp, int argc, Value *args);
+void fn_sin_native(Value *result, Interpreter *interp, int argc, Value *args);
+void fn_cos_native(Value *result, Interpreter *interp, int argc, Value *args);
+void fn_tan_native(Value *result, Interpreter *interp, int argc, Value *args);
+void fn_asin_native(Value *result, Interpreter *interp, int argc, Value *args);
+void fn_acos_native(Value *result, Interpreter *interp, int argc, Value *args);
+void fn_atan_native(Value *result, Interpreter *interp, int argc, Value *args);
+void fn_atan2_native(Value *result, Interpreter *interp, int argc, Value *args);
 
 #endif

@@ -18,6 +18,9 @@ fn str_ends_with(s, suffix):
     return substring(s, slen - suflen, suflen) == suffix
 
 fn str_char_at(s, i):
+    # "" outside the string (negative indexes no longer read from the end or fail)
+    if type(s) != "string" or type(i) != "number" or i < 0 or i >= len(s):
+        return ""
     return substring(s, i, 1)
 
 fn str_trim_left(s):
@@ -44,40 +47,52 @@ fn str_trim(s):
     return str_trim_left(str_trim_right(s))
 
 fn str_repeat(s, n):
+    # n must be a whole number >= 0 ("" for 0); a result over 10,000,000 characters is refused (nil)
+    # instead of eating all memory. Built by doubling, so it is O(len) rather than O(n^2).
+    if type(s) != "string" or type(n) != "number" or n != floor(n) or n < 0:
+        return nil
+    if n == 0 or len(s) == 0:
+        return ""
+    if len(s) * n > 10000000:
+        return nil
     let result = ""
-    let i = 0
-    while i < n:
-        result = result + s
-        i = i + 1
+    let chunk = s
+    let k = n
+    while k > 0:
+        if k % 2 == 1:
+            result = result + chunk
+        k = floor(k / 2)
+        if k > 0:
+            chunk = chunk + chunk
     return result
+
+fn _str_pad(width, current_len, ch):
+    # exactly (width - current_len) characters of padding, repeating ch as needed
+    # (a multi-character ch used to overshoot the width; an empty ch silently padded nothing)
+    if type(ch) != "string" or len(ch) == 0:
+        ch = " "
+    let need = width - current_len
+    if need <= 0:
+        return ""
+    let pad = str_repeat(ch, floor(need / len(ch)) + 1)
+    if pad == nil:
+        return nil
+    return substring(pad, 0, need)
 
 fn str_pad_left(s, width, ch):
-    let padding = width - len(s)
-    if padding <= 0:
-        return s
-    return str_repeat(ch, padding) + s
+    let pad = _str_pad(width, len(s), ch)
+    if pad == nil:
+        return nil
+    return pad + s
 
 fn str_pad_right(s, width, ch):
-    let padding = width - len(s)
-    if padding <= 0:
-        return s
-    return s + str_repeat(ch, padding)
+    let pad = _str_pad(width, len(s), ch)
+    if pad == nil:
+        return nil
+    return s + pad
 
-fn str_replace(s, old, new_str):
-    let result = ""
-    let olen = len(old)
-    let slen = len(s)
-    if olen == 0:
-        return s
-    let i = 0
-    while i < slen:
-        if i + olen <= slen and substring(s, i, olen) == old:
-            result = result + new_str
-            i = i + olen
-        else:
-            result = result + substring(s, i, 1)
-            i = i + 1
-    return result
+# (str_replace is the built-in: this package used to redefine it, which shadowed the built-in
+#  for every other package in the program and made it O(n^2).)
 
 fn str_contains(s, sub):
     let slen = len(s)

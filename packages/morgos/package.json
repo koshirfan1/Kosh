@@ -1,6 +1,6 @@
 {
   "name": "morgos",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Morgan-style HTTP request logger for webi: colored status, elapsed time, response size — as a swappable after-hook",
   "author": "koshirfan1",
   "developer": "Irfan Khan",

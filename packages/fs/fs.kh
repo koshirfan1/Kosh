@@ -1,4 +1,4 @@
-# Kosh fs package v1.1.0
+# Kosh fs package v1.2.0
 # Author: Irfan Khan
 # File system utilities — read, write, append, copy, walk paths
 #
@@ -40,10 +40,15 @@ fn fs_write_json(path, data):
     return write_file_atomic(path, json_encode(data))
 
 fn fs_append(path, content):
+    # read + write under a lock (path + ".lock"): two processes appending at once used to lose a line
+    if not file_lock(path, 10000):
+        return nil
     let existing = read_file(path)
     if existing == nil:
         existing = ""
-    return write_file_atomic(path, existing + content)
+    let written = write_file_atomic(path, existing + content)
+    file_unlock(path)
+    return written
 
 fn fs_append_line(path, line):
     return fs_append(path, line + "\n")

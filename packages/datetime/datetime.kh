@@ -101,7 +101,10 @@ fn dt_timer_stop(timer):
     return timer
 
 fn dt_timer_ms(timer):
-    return timer["elapsed"] * 1000.0
+    # a timer that was never stopped used to crash (no "elapsed" yet): report the time so far
+    if has(timer, "elapsed"):
+        return timer["elapsed"] * 1000.0
+    return (timestamp() - timer["start"]) * 1000.0
 
 fn dt_timer_report(timer):
     let ms = dt_timer_ms(timer)
@@ -112,6 +115,11 @@ fn dt_timer_report(timer):
 # ─────────────────────────────────────────────────────────────
 
 fn dt_human(seconds):
+    # negative / non-numeric input gave "-5s"-style or crashing text: clamp to 0, refuse non-numbers
+    if type(seconds) != "number" or (seconds - seconds) != 0:
+        return nil
+    if seconds < 0:
+        seconds = 0
     if seconds < 1:
         return str(floor(seconds * 1000)) + "ms"
     if seconds < 60:

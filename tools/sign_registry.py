@@ -2,7 +2,7 @@
 """Sign and verify packages/registry.json (Ed25519), so `kh` can trust the registry.
 
     python3 tools/sign_registry.py keygen  PRIVATE_KEY_FILE      # once; prints the PUBLIC key
-    python3 tools/sign_registry.py sign    PRIVATE_KEY_FILE      # writes packages/registry.json.sig
+    python3 tools/sign_registry.py sign    PRIVATE_KEY_FILE [--serial N]   # writes packages/registry.json.sig
     python3 tools/sign_registry.py verify  [PUBLIC_KEY_HEX]      # checks the .sig (default key: src/kh_pubkey.h)
     python3 tools/sign_registry.py check                         # CI: fails if a key is configured but the .sig is missing/stale
 
@@ -11,7 +11,7 @@ CI secret store). Anyone who has it can publish packages that `kh` will trust. S
 
 Needs:  pip install cryptography      (only for keygen/sign; verify/check use the same library)
 """
-import os, re, sys
+import os, re, sys, time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 REGISTRY = os.path.join(ROOT, "packages", "registry.json")
@@ -47,13 +47,25 @@ def pub_from_hex(h):
     return bytes.fromhex(h)
 
 
-def verify_bytes(pub_hex, data, sig_hex):
+def signed_message(serial, data):
+    # what is signed: a label, the serial, then the EXACT registry bytes (kh builds the same thing)
+    return b"kosh-registry-v2\n" + str(serial).encode() + b"\n" + data
+
+
+def parse_sig(text):
+    """'<serial> <128 hex>' -> (serial, sig_hex) or None."""
+    m = re.fullmatch(r"\s*(\d{1,15})[ \t]+([0-9a-fA-F]{128})\s*", text)
+    return (int(m.group(1)), m.group(2)) if m else None
+
+
+def verify_bytes(pub_hex, data, sig_text):
     _, Pub, _, Bad = _lib()
-    sig_hex = sig_hex.strip()
-    if not re.fullmatch(r"[0-9a-fA-F]{128}", sig_hex):
+    parsed = parse_sig(sig_text)
+    if not parsed:
         return False
+    serial, sig_hex = parsed
     try:
-        Pub.from_public_bytes(pub_from_hex(pub_hex)).verify(bytes.fromhex(sig_hex), data)
+        Pub.from_public_bytes(pub_from_hex(pub_hex)).verify(bytes.fromhex(sig_hex), signed_message(serial, data))
         return True
     except Bad:
         return False
@@ -76,7 +88,7 @@ def cmd_keygen(path):
     print(pub)
 
 
-def cmd_sign(path):
+def cmd_sign(path, serial=None):
     Priv, _, ser, _ = _lib()
     try:
         raw = bytes.fromhex(open(path).read().strip())
@@ -85,14 +97,25 @@ def cmd_sign(path):
     if len(raw) != 32:
         sys.exit("private key must be 32 bytes (64 hex characters)")
     k = Priv.from_private_bytes(raw)
-    sig = k.sign(read_registry())
+    # The serial only ever goes up: kh refuses a registry whose serial is lower than one it has
+    # already accepted (rollback protection). Default = the Unix time, which is monotonic without
+    # keeping any state; never pass a smaller one than the last release.
+    previous = 0
+    if os.path.exists(SIG):
+        old = parse_sig(open(SIG).read())
+        previous = old[0] if old else 0
+    if serial is None:
+        serial = max(int(time.time()), previous + 1)
+    if serial <= previous:
+        sys.exit("serial %d is not higher than the previous one (%d): kh would treat it as a rollback" % (serial, previous))
+    sig = k.sign(signed_message(serial, read_registry()))
     pub = k.public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw).hex()
     cfg = configured_pubkey()
     if cfg and cfg != pub:
         sys.exit("this private key does not match KH_REGISTRY_PUBKEY_HEX in src/kh_pubkey.h (key %s...): refusing to write a signature kh would reject" % cfg[:12])
     with open(SIG, "w", newline="\n") as f:
-        f.write(sig.hex() + "\n")
-    print("wrote %s (public key %s...)" % (os.path.relpath(SIG, ROOT), pub[:16]))
+        f.write("%d %s\n" % (serial, sig.hex()))
+    print("wrote %s (serial %d, public key %s...)" % (os.path.relpath(SIG, ROOT), serial, pub[:16]))
     if not cfg:
         print("NOTE: src/kh_pubkey.h has no key yet, so kh is still in unsigned mode. Paste this key there:\n" + pub)
 
@@ -123,7 +146,8 @@ def cmd_check():
 if __name__ == "__main__":
     a = sys.argv[1:]
     if len(a) == 2 and a[0] == "keygen": cmd_keygen(a[1])
-    elif len(a) == 2 and a[0] == "sign": cmd_sign(a[1])
+    elif a[:1] == ["sign"] and len(a) == 2: cmd_sign(a[1])
+    elif a[:1] == ["sign"] and len(a) == 4 and a[2] == "--serial" and a[3].isdigit(): cmd_sign(a[1], int(a[3]))
     elif a[:1] == ["verify"] and len(a) <= 2: cmd_verify(a[1] if len(a) == 2 else None)
     elif a == ["check"]: cmd_check()
     else: sys.exit(__doc__)

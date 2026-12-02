@@ -9,11 +9,17 @@ checksum.
 
 ## How it works
 
-- `packages/registry.json.sig` holds 128 hex characters: the Ed25519 signature of the **exact bytes** of
-  `packages/registry.json`.
+- `packages/registry.json.sig` holds `<serial> <128 hex characters>`: an Ed25519 signature over the text
+  `kosh-registry-v2\n<serial>\n` followed by the **exact bytes** of `packages/registry.json`. The serial is a
+  number that only ever goes up (the signing tool uses the Unix time); because it is signed too, it cannot
+  be edited.
 - `src/kh_pubkey.h` holds the matching public key (`KH_REGISTRY_PUBKEY_HEX`, 64 hex characters).
 - With a key configured, `kh install`, `kh search` and `kh info` **refuse** a registry whose signature is
   missing, malformed or wrong. Nothing from that registry is used.
+- **Rollback protection:** `kh` remembers the highest serial it ever accepted for this key
+  (`~/.kosh/registry.serial.<key prefix>`) and refuses a registry with a *lower* one, even if it carries a
+  genuine signature. Someone who controls your network therefore cannot replay an old registry to hide an
+  update.
 - With no key configured (the state this repository ships in), `kh` runs in **unsigned mode** and prints
   `registry signature NOT checked` so nobody mistakes it for the protected mode.
 - The verifier is `src/kh_ed25519.h`, tested against the RFC 8032 vectors and against an independent
@@ -73,10 +79,12 @@ built-in key. (`KH_REGISTRY_PUBKEY` alone is ignored.) The registry signature fi
 
 ## What a signature does not do
 
-- **No freshness / rollback protection.** A signature does not say how new the registry is. Someone who
-  controls your network could replay an older, genuinely signed registry and hide an update. They cannot
-  inject new code (the old registry's checksums match only the old files).
+- **First use and a deleted state file are not protected against rollback.** The first registry a machine
+  ever sees is accepted whatever its serial, and deleting `~/.kosh/registry.serial.*` resets the memory.
 - **It trusts the signer.** A signed malicious package is still malicious. Review changes before signing.
 - **Only the registry is signed**, plus (through the checksums it lists) every package file. Files fetched
   from outside the registry are not covered.
+- A serial that is too high (for example a typo with extra digits) would make every later, correct
+  registry look "older": `sign_registry.py sign` therefore defaults to the current time, and you should
+  not pass `--serial` unless you know why.
 - Windows and macOS builds were not part of the Linux test run for this feature (see CHANGELOG).

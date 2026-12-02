@@ -381,6 +381,84 @@ static Value kh_http_call_map(const char *method, const char *url, const char *b
     return out;
 }
 
+
+// ===========================================================================
+// FTP / FTPS / SFTP / SMTP through curl  (natives _curl_ftp, _curl_smtp)
+//
+// Same strategy as the HTTP core: curl runs without a shell, its whole configuration (URL,
+// credentials, file names) travels on its stdin, so nothing secret appears in `ps`; the protocol
+// is pinned to the one in the URL; TLS is REQUIRED for plain ftp:// and smtp:// (curl upgrades
+// the connection and refuses to continue without it) unless the caller passes allow_plaintext;
+// certificates are always verified (a self-signed server needs opts.ca_cert, there is no
+// "insecure" switch); credentials inside the URL are refused; FTP passive-mode server addresses
+// are ignored (ftp-skip-pasv-ip: stops a hostile server from redirecting the data connection
+// to another machine); every transfer has a connect and total timeout and a size cap.
+// ===========================================================================
+static int kt_cfg_str(kh_buf *b, const char *key, const char *val) {
+    if (!kh_buf_str(b, key) || !kh_buf_str(b, " = \"")) return 0;
+    for (const char *q = val; *q; q++) {
+        int ok;
+        switch (*q) {
+            case '\\': ok = kh_buf_str(b, "\\\\"); break;
+            case '"':  ok = kh_buf_str(b, "\\\""); break;
+            case '\n': ok = kh_buf_str(b, "\\n");  break;
+            case '\r': ok = kh_buf_str(b, "\\r");  break;
+            case '\t': ok = kh_buf_str(b, "\\t");  break;
+            case '\v': ok = kh_buf_str(b, "\\v");  break;
+            default:   ok = kh_buf_add(b, q, 1);   break;
+        }
+        if (!ok) return 0;
+    }
+    return kh_buf_str(b, "\"\n");
+}
+static int kt_cfg_num(kh_buf *b, const char *key, long v) {
+    char t[64]; snprintf(t, sizeof(t), "%s = %ld\n", key, v);
+    return kh_buf_str(b, t);
+}
+// printable text only (no control characters, which would let a value smuggle protocol commands)
+static int kt_clean(const char *s, size_t maxlen) {
+    if (!s) return 0;
+    size_t n = strlen(s);
+    if (n == 0 || n > maxlen) return 0;
+    for (size_t i = 0; i < n; i++) { unsigned char c = (unsigned char)s[i]; if (c < 0x20 || c == 0x7f) return 0; }
+    return 1;
+}
+// URL with one of the allowed schemes, a host, no whitespace/backslash, and NO user:pass@ part.
+// Returns the length of the scheme (e.g. 3 for "ftp"), or 0 after filling err.
+static int kt_url_scheme(const char *url, const char *const *schemes, char *err, size_t el) {
+    if (!url || !kt_clean(url, KH_HTTP_MAX_URL)) { kh_set_err(err, el, "invalid URL (empty, too long, or contains control characters)"); return 0; }
+    int sl = 0;
+    for (const char *const *sc = schemes; *sc; sc++) {
+        size_t l = strlen(*sc);
+        if (strncasecmp(url, *sc, l) == 0 && strncmp(url + l, "://", 3) == 0) { sl = (int)l; break; }
+    }
+    if (!sl) { kh_set_err(err, el, "unsupported URL scheme for this function"); return 0; }
+    const char *auth = url + sl + 3;
+    size_t alen = strcspn(auth, "/?#");
+    if (alen == 0) { kh_set_err(err, el, "the URL has no host name"); return 0; }
+    for (size_t i = 0; i < alen; i++)
+        if (auth[i] == '@') { kh_set_err(err, el, "do not put user:password in the URL; pass the credentials separately"); return 0; }
+    for (const char *c = url; *c; c++) if (*c == ' ' || *c == '\\') { kh_set_err(err, el, "the URL contains a space or backslash (percent-encode it)"); return 0; }
+    return sl;
+}
+// a single mailbox for MAIL FROM / RCPT TO: no spaces, no angle brackets/quotes/commas, one @
+static int kt_valid_mailbox(const char *a) {
+    if (!kt_clean(a, 254) || strlen(a) < 3 || a[0] == '-') return 0;
+    int at = 0;
+    for (const char *c = a; *c; c++) {
+        if (*c == '@') at++;
+        if (*c == ' ' || *c == '<' || *c == '>' || *c == '"' || *c == ',' || *c == ';' || *c == '(' || *c == ')' || *c == '\\' || *c == ':') return 0;
+    }
+    return at == 1 && a[0] != '@' && a[strlen(a) - 1] != '@';
+}
+// run curl with `cfg` on stdin. Returns 1 when curl exited 0. `out` collects stdout (capped).
+static int kt_run(const kh_buf *cfg, int timeout_s, size_t max_out, kh_buf *out, char *err, size_t el);
+// run `argv` (no shell) with `in` on its stdin; collects stdout (capped) and the first bytes of stderr.
+// Returns 1 if the program ran to completion (its exit status is in *code), 0 if it could not be started,
+// timed out (killed) or printed too much; err explains. `argv[0]` is looked up on PATH.
+static int kt_spawn(char *const argv[], const char *in, size_t inlen, int timeout_s, size_t max_out,
+                    kh_buf *out, kh_buf *errb, int *code, char *err, size_t el);
+
 #ifdef _WIN32
 // ===========================================================================
 // Windows: WinHTTP
@@ -477,6 +555,105 @@ done:
     if (rs->status == 0 && !rs->error[0]) kh_set_err(rs->error, sizeof(rs->error), "no response");
 }
 
+
+// ---- program runner (Windows) ----------------------------------------------------------------------
+// Not exercised by the Linux test-suite (compile-checked only). Arguments are quoted for CreateProcess;
+// the output is polled with a hard deadline so a stuck program is killed.
+static int kt_quote_arg(kh_buf *b, const char *a) {
+    if (!kh_buf_add(b, "\"", 1)) return 0;
+    size_t bs = 0;
+    for (const char *q = a; *q; q++) {
+        if (*q == '\\') { bs++; continue; }
+        if (*q == '"') { for (size_t i = 0; i < bs * 2 + 1; i++) if (!kh_buf_add(b, "\\", 1)) return 0; bs = 0; if (!kh_buf_add(b, "\"", 1)) return 0; continue; }
+        for (size_t i = 0; i < bs; i++) if (!kh_buf_add(b, "\\", 1)) return 0;
+        bs = 0;
+        if (!kh_buf_add(b, q, 1)) return 0;
+    }
+    for (size_t i = 0; i < bs * 2; i++) if (!kh_buf_add(b, "\\", 1)) return 0;
+    return kh_buf_add(b, "\"", 1);
+}
+
+static int kt_spawn(char *const argv[], const char *in, size_t inlen, int timeout_s, size_t max_out,
+                    kh_buf *out, kh_buf *errb, int *code_out, char *err, size_t el) {
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    HANDLE in_r = NULL, in_w = NULL, out_r = NULL, out_w = NULL, er_r = NULL, er_w = NULL;
+    if (!CreatePipe(&in_r, &in_w, &sa, 0) || !CreatePipe(&out_r, &out_w, &sa, 0) || !CreatePipe(&er_r, &er_w, &sa, 0)) {
+        kh_set_err(err, el, "CreatePipe failed"); return 0;
+    }
+    SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(er_r, HANDLE_FLAG_INHERIT, 0);
+    kh_buf cl = { NULL, 0, 0 };
+    for (int i = 0; argv[i]; i++) {
+        if (i && !kh_buf_add(&cl, " ", 1)) { kh_buf_free(&cl); kh_set_err(err, el, "out of memory"); return 0; }
+        if (i == 0) { if (!kh_buf_str(&cl, argv[i])) { kh_buf_free(&cl); kh_set_err(err, el, "out of memory"); return 0; } }
+        else if (!kt_quote_arg(&cl, argv[i])) { kh_buf_free(&cl); kh_set_err(err, el, "out of memory"); return 0; }
+    }
+    if (!kh_buf_add(&cl, "\0", 1)) { kh_buf_free(&cl); kh_set_err(err, el, "out of memory"); return 0; }
+    STARTUPINFOA si; memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si); si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = in_r; si.hStdOutput = out_w; si.hStdError = er_w;
+    PROCESS_INFORMATION pi; memset(&pi, 0, sizeof(pi));
+    BOOL created = CreateProcessA(NULL, cl.p, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    kh_buf_free(&cl);
+    if (!created) {
+        CloseHandle(in_r); CloseHandle(in_w); CloseHandle(out_r); CloseHandle(out_w); CloseHandle(er_r); CloseHandle(er_w);
+        kh_set_err(err, el, "the program was not found on PATH");
+        return 0;
+    }
+    CloseHandle(in_r); CloseHandle(out_w); CloseHandle(er_w);
+    DWORD w = 0; size_t off = 0;
+    while (off < inlen) {                                      // small inputs (config / stdin): written before reading
+        if (!WriteFile(in_w, in + off, (DWORD)(inlen - off), &w, NULL) || w == 0) break;
+        off += w;
+    }
+    CloseHandle(in_w);
+    int killed = 0, too_big = 0;
+    ULONGLONG t0 = GetTickCount64(), deadline = (ULONGLONG)(timeout_s + 5) * 1000ULL;
+    for (;;) {
+        DWORD avail = 0, rd = 0; char tmp[8192]; int progressed = 0;
+        if (PeekNamedPipe(out_r, NULL, 0, NULL, &avail, NULL) && avail > 0) {
+            if (ReadFile(out_r, tmp, (DWORD)(avail < sizeof tmp ? avail : sizeof tmp), &rd, NULL) && rd > 0) {
+                progressed = 1;
+                if (out->len + rd > max_out) too_big = 1; else kh_buf_add(out, tmp, rd);
+            }
+        }
+        avail = 0;
+        if (PeekNamedPipe(er_r, NULL, 0, NULL, &avail, NULL) && avail > 0) {
+            if (ReadFile(er_r, tmp, (DWORD)(avail < sizeof tmp ? avail : sizeof tmp), &rd, NULL) && rd > 0) {
+                progressed = 1;
+                if (errb->len < 2048) kh_buf_add(errb, tmp, rd);
+            }
+        }
+        if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0 && !progressed) break;
+        if (GetTickCount64() - t0 >= deadline) { TerminateProcess(pi.hProcess, 1); killed = 1; snprintf(err, el, "timed out (stopped after %d seconds)", timeout_s); break; }
+        if (!progressed) Sleep(10);
+    }
+    DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(out_r); CloseHandle(er_r);
+    if (killed) return 0;
+    if (too_big) { kh_set_err(err, el, "output is larger than the allowed maximum"); return 0; }
+    *code_out = (int)code;
+    return 1;
+}
+
+static int kt_run(const kh_buf *cfg, int timeout_s, size_t max_out, kh_buf *out, char *err, size_t el) {
+    char *argv[] = { (char *)"curl.exe", (char *)"-q", (char *)"--config", (char *)"-", NULL };
+    kh_buf errb = { NULL, 0, 0 };
+    int code = -1;
+    int ran = kt_spawn(argv, cfg->p, cfg->len, timeout_s, max_out, out, &errb, &code, err, el);
+    int ok = 0;
+    if (!ran) {
+        if (strstr(err, "was not found")) kh_set_err(err, el, "curl.exe was not found: Kosh uses curl for FTP/SFTP/SMTP (it ships with Windows 10 and later)");
+    } else if (code == 0) ok = 1;
+    else if (errb.p && errb.len) {
+        size_t l = 0;
+        while (l < errb.len && errb.p[l] != '\n' && l < el - 1) l++;
+        memcpy(err, errb.p, l); err[l] = '\0';
+    } else snprintf(err, el, "curl failed (exit code %d)", code);
+    kh_buf_free(&errb);
+    return ok;
+}
 #else  // !_WIN32
 // ===========================================================================
 // POSIX: curl in a child process, configured over its stdin
@@ -672,6 +849,95 @@ fail_early:
     if (tmpname[0]) unlink(tmpname);
     rs->body = strdup("");
 }
+
+// ---- program runner (POSIX): argv without a shell, stdin data, captured output, hard deadline ---------
+static int kt_spawn(char *const argv[], const char *in, size_t inlen, int timeout_s, size_t max_out,
+                    kh_buf *out, kh_buf *errb, int *code_out, char *err, size_t el) {
+    signal(SIGPIPE, SIG_IGN);
+    int pin[2], pout[2], perr[2];
+    if (pipe(pin) != 0) { kh_set_err(err, el, "pipe() failed"); return 0; }
+    if (pipe(pout) != 0) { close(pin[0]); close(pin[1]); kh_set_err(err, el, "pipe() failed"); return 0; }
+    if (pipe(perr) != 0) { close(pin[0]); close(pin[1]); close(pout[0]); close(pout[1]); kh_set_err(err, el, "pipe() failed"); return 0; }
+    pid_t pid = fork();
+    if (pid < 0) { close(pin[0]); close(pin[1]); close(pout[0]); close(pout[1]); close(perr[0]); close(perr[1]); kh_set_err(err, el, "fork() failed"); return 0; }
+    if (pid == 0) {
+        dup2(pin[0], 0); dup2(pout[1], 1); dup2(perr[1], 2);
+        long maxfd = sysconf(_SC_OPEN_MAX); if (maxfd < 0 || maxfd > 4096) maxfd = 4096;
+        for (int fd = 3; fd < maxfd; fd++) close(fd);
+        execvp(argv[0], argv);
+        const char *m = "program not found";
+        if (write(2, m, strlen(m)) < 0) { /* nothing to do */ }
+        _exit(127);
+    }
+    close(pin[0]); close(pout[1]); close(perr[1]);
+    kh_set_nonblock(pin[1]); kh_set_nonblock(pout[0]); kh_set_nonblock(perr[0]);
+    size_t woff = 0;
+    int out_open = 1, err_open = 1, in_open = 1, killed = 0, too_big = 0;
+    if (inlen == 0) { close(pin[1]); in_open = 0; }
+    struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
+    long deadline_ms = ((long)timeout_s + 5) * 1000L;
+    while (out_open || err_open) {
+        struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+        long elapsed = (long)((now.tv_sec - t0.tv_sec) * 1000L + (now.tv_nsec - t0.tv_nsec) / 1000000L);
+        if (elapsed >= deadline_ms) { kill(pid, SIGKILL); killed = 1; snprintf(err, el, "timed out (stopped after %d seconds)", timeout_s); break; }
+        struct pollfd fds[3]; int nf = 0, ix_in = -1, ix_out = -1, ix_err = -1;
+        if (in_open)  { ix_in = nf;  fds[nf].fd = pin[1];  fds[nf].events = POLLOUT; fds[nf].revents = 0; nf++; }
+        if (out_open) { ix_out = nf; fds[nf].fd = pout[0]; fds[nf].events = POLLIN;  fds[nf].revents = 0; nf++; }
+        if (err_open) { ix_err = nf; fds[nf].fd = perr[0]; fds[nf].events = POLLIN;  fds[nf].revents = 0; nf++; }
+        int wait_ms = (int)((deadline_ms - elapsed) < 1000 ? (deadline_ms - elapsed) : 1000);
+        int pr = poll(fds, (nfds_t)nf, wait_ms);
+        if (pr < 0 && errno != EINTR) break;
+        if (pr <= 0) continue;
+        if (ix_in >= 0 && (fds[ix_in].revents & (POLLOUT | POLLERR | POLLHUP))) {
+            ssize_t n = write(pin[1], in + woff, inlen - woff);
+            if (n > 0) woff += (size_t)n;
+            if (woff >= inlen || (n < 0 && errno != EAGAIN && errno != EINTR)) { close(pin[1]); in_open = 0; }
+        }
+        if (ix_out >= 0 && (fds[ix_out].revents & (POLLIN | POLLHUP | POLLERR))) {
+            char tmp[16384];
+            ssize_t n = read(pout[0], tmp, sizeof(tmp));
+            if (n > 0) {
+                if (out->len + (size_t)n > max_out) { too_big = 1; }          // keep draining, but stop storing
+                else if (!kh_buf_add(out, tmp, (size_t)n)) { kill(pid, SIGKILL); killed = 1; kh_set_err(err, el, "out of memory"); break; }
+            } else if (n == 0 || (errno != EAGAIN && errno != EINTR)) { close(pout[0]); out_open = 0; }
+        }
+        if (ix_err >= 0 && (fds[ix_err].revents & (POLLIN | POLLHUP | POLLERR))) {
+            char tmp[1024];
+            ssize_t n = read(perr[0], tmp, sizeof(tmp));
+            if (n > 0) { if (errb->len < 2048) kh_buf_add(errb, tmp, (size_t)n); }
+            else if (n == 0 || (errno != EAGAIN && errno != EINTR)) { close(perr[0]); err_open = 0; }
+        }
+    }
+    if (in_open) close(pin[1]);
+    if (out_open) close(pout[0]);
+    if (err_open) close(perr[0]);
+    int wst = 0;
+    waitpid(pid, &wst, 0);
+    int code = WIFEXITED(wst) ? WEXITSTATUS(wst) : -1;
+    if (killed) return 0;
+    if (too_big) { kh_set_err(err, el, "output is larger than the allowed maximum"); return 0; }
+    if (code == 127 && errb->len && strstr(errb->p, "program not found")) { kh_set_err(err, el, "the program was not found on PATH"); return 0; }
+    *code_out = code;
+    return 1;
+}
+
+static int kt_run(const kh_buf *cfg, int timeout_s, size_t max_out, kh_buf *out, char *err, size_t el) {
+    char *argv[] = { (char *)"curl", (char *)"-q", (char *)"--config", (char *)"-", NULL };
+    kh_buf errb = { NULL, 0, 0 };
+    int code = -1;
+    int ran = kt_spawn(argv, cfg->p, cfg->len, timeout_s, max_out, out, &errb, &code, err, el);
+    int ok = 0;
+    if (!ran) {
+        if (strstr(err, "was not found")) kh_set_err(err, el, "curl was not found: Kosh uses curl for FTP/SFTP/SMTP; please install it");
+    } else if (code == 0) ok = 1;
+    else if (errb.p && errb.len) {
+        size_t l = 0;
+        while (l < errb.len && errb.p[l] != '\n' && l < el - 1) l++;
+        memcpy(err, errb.p, l); err[l] = '\0';
+    } else snprintf(err, el, "curl failed (exit code %d)", code);
+    kh_buf_free(&errb);
+    return ok;
+}
 #endif // !_WIN32
 
 // ===========================================================================
@@ -814,6 +1080,318 @@ void fn_url_decode(Value *result, Interpreter *interp, int argc, Value *args) {
 // ===========================================================================
 // Registration
 // ===========================================================================
+
+// ===========================================================================
+// _curl_ftp(op, url, user, pass, arg, opts) and _curl_smtp(url, user, pass, from, rcpts, message, opts)
+// Result map: {"ok": bool, "body": string, "error": string}. They never raise a runtime error.
+//   op: "upload"   url = ftp(s)/sftp URL of the remote FILE, arg = local file to send
+//       "download" url = remote file, arg = local path to create (written to a temp file and renamed
+//                  on success, so a failed transfer never leaves a partial file; an existing target
+//                  is refused unless opts.overwrite)
+//       "list"     url = remote DIRECTORY (ends in "/"), body = file names, one per line
+//       "delete"   url = remote DIRECTORY (ends in "/"), arg = file name to remove
+//   opts (all optional): timeout_s (1-3600, default 60), connect_s (1-120, default 10),
+//        allow_plaintext (bool: permit an unencrypted ftp:// / smtp:// session, default false),
+//        ca_cert (path of a CA certificate file to trust), max_bytes (download/list cap, default 32 MB),
+//        overwrite (bool, download only)
+// ===========================================================================
+static Value kt_result(int ok, const char *body, const char *error) {
+    Value m = value_map_empty();
+    map_set(&m, "ok", value_bool(ok));
+    map_set(&m, "body", value_string(body ? body : ""));
+    map_set(&m, "error", value_string(error ? error : ""));
+    return m;
+}
+static Value *kt_opt(Value opts, const char *key) { return (opts.type == VAL_MAP) ? map_get(&opts, key) : NULL; }
+static int kt_opt_int(Value opts, const char *key, int dflt, int lo, int hi, int *out) {
+    Value *v = kt_opt(opts, key);
+    if (!v || v->type == VAL_NIL) { *out = dflt; return 1; }
+    if (v->type != VAL_NUMBER || v->as.number != (double)(long)v->as.number || v->as.number < lo || v->as.number > hi) return 0;
+    *out = (int)v->as.number; return 1;
+}
+static int kt_opt_bool(Value opts, const char *key) {
+    Value *v = kt_opt(opts, key);
+    return v && v->type == VAL_BOOL && v->as.boolean;
+}
+// common config lines; returns 0 on out-of-memory
+static int kt_common_cfg(kh_buf *c, const char *scheme_eq, const char *user, const char *pass,
+                         int connect_s, int timeout_s, int tls, const char *ca_cert) {
+    int ok = kt_cfg_str(c, "proto", scheme_eq)
+          && kt_cfg_num(c, "connect-timeout", connect_s)
+          && kt_cfg_num(c, "max-time", timeout_s)
+          && kh_buf_str(c, "silent\nshow-error\ngloboff\nno-netrc\n");
+    if (ok && tls) ok = kh_buf_str(c, "tlsv1.2\n");
+    if (ok && ca_cert) ok = kt_cfg_str(c, "cacert", ca_cert);
+    if (ok && user) {
+        size_t n = strlen(user) + 1 + (pass ? strlen(pass) : 0) + 1;
+        char *up = malloc(n);
+        if (!up) return 0;
+        snprintf(up, n, "%s:%s", user, pass ? pass : "");
+        ok = kt_cfg_str(c, "user", up);
+        memset(up, 0, n); free(up);                                  // do not leave the password in freed heap
+    }
+    return ok;
+}
+
+static int kt_exists(const char *path) { FILE *f = fopen(path, "rb"); if (f) { fclose(f); return 1; } return 0; }
+
+void fn_curl_ftp(Value *result, Interpreter *interp, int argc, Value *args) {
+    (void)interp;
+    char err[300] = "";
+    if (argc != 6 || args[0].type != VAL_STRING || args[1].type != VAL_STRING) { *result = kt_result(0, "", "bad arguments"); return; }
+    for (int i = 2; i <= 4; i++) if (args[i].type != VAL_NIL && args[i].type != VAL_STRING) { *result = kt_result(0, "", "bad arguments"); return; }
+    const char *op = args[0].as.string, *url = args[1].as.string;
+    const char *user = args[2].type == VAL_STRING ? args[2].as.string : NULL;
+    const char *pass = args[3].type == VAL_STRING ? args[3].as.string : NULL;
+    const char *arg  = args[4].type == VAL_STRING ? args[4].as.string : NULL;
+    Value opts = args[5];
+    static const char *schemes[] = { "ftps", "ftp", "sftp", NULL };         // "ftps" before "ftp": longest match first
+    int sl = kt_url_scheme(url, schemes, err, sizeof err);
+    if (!sl) { *result = kt_result(0, "", err); return; }
+    int implicit_tls = (sl == 4 && strncasecmp(url, "ftps", 4) == 0);
+    int is_sftp = (sl == 4 && strncasecmp(url, "sftp", 4) == 0);
+    int explicit_tls_needed = (!implicit_tls && !is_sftp);
+    int timeout_s, connect_s, max_bytes;
+    if (!kt_opt_int(opts, "timeout_s", 60, 1, 3600, &timeout_s) || !kt_opt_int(opts, "connect_s", 10, 1, 120, &connect_s) ||
+        !kt_opt_int(opts, "max_bytes", 32 * 1024 * 1024, 1, 1 << 30, &max_bytes)) { *result = kt_result(0, "", "bad option value (timeout_s 1-3600, connect_s 1-120, max_bytes 1-1073741824)"); return; }
+    int allow_plain = kt_opt_bool(opts, "allow_plaintext");
+    const char *ca = NULL;
+    Value *cav = kt_opt(opts, "ca_cert");
+    if (cav && cav->type == VAL_STRING) { if (!kt_clean(cav->as.string, 1000)) { *result = kt_result(0, "", "bad ca_cert path"); return; } ca = cav->as.string; }
+    if (user && (!kt_clean(user, 256) || strchr(user, ':'))) { *result = kt_result(0, "", "invalid user name (control characters, ':' or too long)"); return; }
+    if (pass && pass[0] && !kt_clean(pass, 256)) { *result = kt_result(0, "", "invalid password (control characters or too long)"); return; }
+    int dir_url = url[strlen(url) - 1] == '/';
+
+    kh_buf cfg = { NULL, 0, 0 }, out = { NULL, 0, 0 };
+    char partname[1100] = "";
+    char scheme_eq[16]; snprintf(scheme_eq, sizeof scheme_eq, "=%.*s", sl, url);
+    for (char *q = scheme_eq; *q; q++) *q = (char)tolower((unsigned char)*q);
+    int ok = kt_cfg_str(&cfg, "url", url);
+    if (ok) ok = kt_common_cfg(&cfg, scheme_eq, user, pass, connect_s, timeout_s, !is_sftp, ca);
+    if (ok && explicit_tls_needed && !allow_plain) ok = kh_buf_str(&cfg, "ssl-reqd\n");
+    if (ok && !is_sftp) ok = kh_buf_str(&cfg, "ftp-skip-pasv-ip\n");
+    if (!ok) { kh_buf_free(&cfg); *result = kt_result(0, "", "out of memory"); return; }
+
+    if (strcmp(op, "upload") == 0) {
+        if (dir_url || !arg || !kt_clean(arg, 1000)) { kh_buf_free(&cfg); *result = kt_result(0, "", "upload needs a remote file URL (not a directory) and a local file path"); return; }
+        if (!kt_exists(arg)) { kh_buf_free(&cfg); *result = kt_result(0, "", "the local file does not exist or cannot be read"); return; }
+        ok = kt_cfg_str(&cfg, "upload-file", arg);
+    } else if (strcmp(op, "download") == 0) {
+        if (dir_url || !arg || !kt_clean(arg, 1000)) { kh_buf_free(&cfg); *result = kt_result(0, "", "download needs a remote file URL (not a directory) and a local file path"); return; }
+        if (kt_exists(arg) && !kt_opt_bool(opts, "overwrite")) { kh_buf_free(&cfg); *result = kt_result(0, "", "the local file already exists (pass overwrite: true to replace it)"); return; }
+        char hex[17] = "0";
+#ifndef _WIN32
+        if (!kh_random_hex(hex, 8)) { kh_buf_free(&cfg); *result = kt_result(0, "", "no secure random source available"); return; }
+#else
+        snprintf(hex, sizeof hex, "%08lx", (unsigned long)GetTickCount64());
+#endif
+        snprintf(partname, sizeof partname, "%s.part-%s", arg, hex);
+        ok = kt_cfg_str(&cfg, "output", partname) && kt_cfg_num(&cfg, "max-filesize", max_bytes);
+    } else if (strcmp(op, "list") == 0) {
+        if (!dir_url) { kh_buf_free(&cfg); *result = kt_result(0, "", "list needs a directory URL ending in \"/\""); return; }
+        ok = kh_buf_str(&cfg, "list-only\n");
+    } else if (strcmp(op, "delete") == 0) {
+        if (!dir_url || !arg || !kt_clean(arg, 500) || arg[0] == '-') { kh_buf_free(&cfg); *result = kt_result(0, "", "delete needs a directory URL ending in \"/\" and a file name"); return; }
+        char q[560]; snprintf(q, sizeof q, "%s %s", is_sftp ? "rm" : "DELE", arg);
+        ok = kt_cfg_str(&cfg, "quote", q) && kh_buf_str(&cfg, "list-only\n");
+    } else { kh_buf_free(&cfg); *result = kt_result(0, "", "unknown operation"); return; }
+    if (!ok) { kh_buf_free(&cfg); *result = kt_result(0, "", "out of memory"); return; }
+
+    int ran = kt_run(&cfg, timeout_s, (size_t)max_bytes, &out, err, sizeof err);
+    memset(cfg.p, 0, cfg.len);                                         // the config held the password
+    kh_buf_free(&cfg);
+    if (partname[0]) {
+        if (ran) {
+#ifdef _WIN32
+            if (!MoveFileExA(partname, arg, MOVEFILE_REPLACE_EXISTING)) { remove(partname); ran = 0; kh_set_err(err, sizeof err, "could not move the downloaded file into place"); }
+#else
+            if (rename(partname, arg) != 0) { remove(partname); ran = 0; kh_set_err(err, sizeof err, "could not move the downloaded file into place"); }
+#endif
+        } else remove(partname);
+    }
+    *result = ran ? kt_result(1, strcmp(op, "list") == 0 ? (out.p ? out.p : "") : "", "") : kt_result(0, "", err);
+    kh_buf_free(&out);
+}
+
+void fn_curl_smtp(Value *result, Interpreter *interp, int argc, Value *args) {
+    (void)interp;
+    char err[300] = "";
+    if (argc != 7 || args[0].type != VAL_STRING || args[3].type != VAL_STRING || args[4].type != VAL_ARRAY || args[5].type != VAL_STRING) { *result = kt_result(0, "", "bad arguments"); return; }
+    for (int i = 1; i <= 2; i++) if (args[i].type != VAL_NIL && args[i].type != VAL_STRING) { *result = kt_result(0, "", "bad arguments"); return; }
+    const char *url = args[0].as.string;
+    const char *user = args[1].type == VAL_STRING ? args[1].as.string : NULL;
+    const char *pass = args[2].type == VAL_STRING ? args[2].as.string : NULL;
+    const char *from = args[3].as.string, *msg = args[5].as.string;
+    Value opts = args[6];
+    static const char *schemes[] = { "smtps", "smtp", NULL };
+    int sl = kt_url_scheme(url, schemes, err, sizeof err);
+    if (!sl) { *result = kt_result(0, "", err); return; }
+    int implicit_tls = (sl == 5);
+    int timeout_s, connect_s;
+    if (!kt_opt_int(opts, "timeout_s", 60, 1, 3600, &timeout_s) || !kt_opt_int(opts, "connect_s", 10, 1, 120, &connect_s)) { *result = kt_result(0, "", "bad option value"); return; }
+    int allow_plain = kt_opt_bool(opts, "allow_plaintext");
+    const char *ca = NULL;
+    Value *cav = kt_opt(opts, "ca_cert");
+    if (cav && cav->type == VAL_STRING) { if (!kt_clean(cav->as.string, 1000)) { *result = kt_result(0, "", "bad ca_cert path"); return; } ca = cav->as.string; }
+    if (user && (!kt_clean(user, 256) || strchr(user, ':'))) { *result = kt_result(0, "", "invalid user name"); return; }
+    if (pass && pass[0] && !kt_clean(pass, 256)) { *result = kt_result(0, "", "invalid password"); return; }
+    if (!kt_valid_mailbox(from)) { *result = kt_result(0, "", "invalid sender address"); return; }
+    int nr = AS_ARRAY_COUNT(args[4]);
+    if (nr < 1 || nr > 100) { *result = kt_result(0, "", "give between 1 and 100 recipients"); return; }
+    for (int i = 0; i < nr; i++) {
+        Value r = AS_ARRAY_ITEMS(args[4])[i];
+        if (r.type != VAL_STRING || !kt_valid_mailbox(r.as.string)) { *result = kt_result(0, "", "invalid recipient address"); return; }
+    }
+    size_t mlen = strlen(msg);
+    if (mlen == 0 || mlen > 25u * 1024u * 1024u) { *result = kt_result(0, "", "the message is empty or larger than 25 MB"); return; }
+
+    // the message goes through a private temp file (0600) that we create and delete
+    char tmpname[600] = "";
+#ifdef _WIN32
+    { char dir[MAX_PATH]; GetTempPathA(MAX_PATH, dir); if (!GetTempFileNameA(dir, "ksm", 0, tmpname)) { *result = kt_result(0, "", "could not create a temporary file"); return; } }
+    FILE *tf = fopen(tmpname, "wb");
+    if (!tf) { *result = kt_result(0, "", "could not create a temporary file"); return; }
+    size_t wrote = fwrite(msg, 1, mlen, tf); fclose(tf);
+#else
+    { const char *td = getenv("TMPDIR"); if (!td || !*td) td = "/tmp"; snprintf(tmpname, sizeof tmpname, "%s/kosh_mail_XXXXXX", td); }
+    int tfd = mkstemp(tmpname);
+    if (tfd < 0) { *result = kt_result(0, "", "could not create a temporary file"); return; }
+    size_t wrote = 0;
+    while (wrote < mlen) { ssize_t n = write(tfd, msg + wrote, mlen - wrote); if (n <= 0) break; wrote += (size_t)n; }
+    close(tfd);
+#endif
+    if (wrote != mlen) { remove(tmpname); *result = kt_result(0, "", "could not write the message to a temporary file"); return; }
+
+    kh_buf cfg = { NULL, 0, 0 }, out = { NULL, 0, 0 };
+    char scheme_eq[16]; snprintf(scheme_eq, sizeof scheme_eq, "=%.*s", sl, url);
+    for (char *q = scheme_eq; *q; q++) *q = (char)tolower((unsigned char)*q);
+    int ok = kt_cfg_str(&cfg, "url", url)
+          && kt_common_cfg(&cfg, scheme_eq, user, pass, connect_s, timeout_s, 1, ca)
+          && kt_cfg_str(&cfg, "mail-from", from)
+          && kt_cfg_str(&cfg, "upload-file", tmpname);
+    /* (no curl "crlf" option: the message is built with CRLF already, and curl's option would turn
+     *  every CRLF into CR CR LF and break all the headers - found by the aiosmtpd integration test) */
+    if (ok && !implicit_tls && !allow_plain) ok = kh_buf_str(&cfg, "ssl-reqd\n");
+    for (int i = 0; ok && i < nr; i++) ok = kt_cfg_str(&cfg, "mail-rcpt", AS_ARRAY_ITEMS(args[4])[i].as.string);
+    if (!ok) { kh_buf_free(&cfg); remove(tmpname); *result = kt_result(0, "", "out of memory"); return; }
+    int ran = kt_run(&cfg, timeout_s, 1024 * 1024, &out, err, sizeof err);
+    memset(cfg.p, 0, cfg.len);
+    kh_buf_free(&cfg); kh_buf_free(&out);
+    remove(tmpname);
+    *result = ran ? kt_result(1, "", "") : kt_result(0, "", err);
+}
+
+
+// ===========================================================================
+// _ssh_exec(host, port, user, identity, command, opts)  -> {"ok","exit_code","stdout","stderr","error"}
+//
+// Runs `command` on a remote machine through the system OpenSSH client (ssh / ssh.exe, which must be
+// installed). ssh is started with an argument VECTOR (no local shell), so host / user / identity can
+// never be turned into extra ssh options: they are validated and the host cannot start with "-".
+// Options forced on every call: BatchMode (never prompts: key authentication only, password login is
+// off), StrictHostKeyChecking=yes (an unknown or CHANGED host key is refused; opts.accept_new = true
+// switches to "accept-new", trust-on-first-use), no agent / X11 / port forwarding, -F none (your
+// ~/.ssh/config is NOT read unless opts.use_ssh_config), connect + total timeouts, a 4 MB output cap.
+// The remote COMMAND is interpreted by the remote shell: the caller must quote untrusted parts
+// (packages/ssh_client has ssh_exec_args which quotes every argument for you).
+//   opts: timeout_s (1-3600, default 60), connect_s (1-120, 10), accept_new, known_hosts (file),
+//         use_ssh_config, max_bytes (default 4194304), stdin (text sent to the command)
+// ===========================================================================
+static int kt_name_ok(const char *s, size_t maxlen, const char *extra) {
+    size_t n = s ? strlen(s) : 0;
+    if (n == 0 || n > maxlen || s[0] == '-') return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!(isalnum(c) || strchr(extra, c))) return 0;
+    }
+    return 1;
+}
+
+void fn_ssh_exec(Value *result, Interpreter *interp, int argc, Value *args) {
+    (void)interp;
+    char err[300] = "";
+    Value m = value_map_empty();
+    *result = m;
+    #define SSH_FAIL(msg) do { Value r = value_map_empty(); map_set(&r, "ok", value_bool(0)); map_set(&r, "exit_code", value_number(-1)); \
+        map_set(&r, "stdout", value_string("")); map_set(&r, "stderr", value_string("")); map_set(&r, "error", value_string(msg)); *result = r; return; } while (0)
+    if (argc != 6 || args[0].type != VAL_STRING || args[1].type != VAL_NUMBER || args[2].type != VAL_STRING ||
+        (args[3].type != VAL_NIL && args[3].type != VAL_STRING) || args[4].type != VAL_STRING) SSH_FAIL("bad arguments");
+    const char *host = args[0].as.string, *user = args[2].as.string, *ident = args[3].type == VAL_STRING ? args[3].as.string : NULL;
+    const char *cmd = args[4].as.string;
+    Value opts = args[5];
+    double portd = args[1].as.number;
+    if (portd != (double)(long)portd || portd < 1 || portd > 65535) SSH_FAIL("port must be a whole number from 1 to 65535");
+    if (!kt_name_ok(host, 253, ".-:_")) SSH_FAIL("invalid host name");
+    if (!kt_name_ok(user, 64, "._-")) SSH_FAIL("invalid user name");
+    if (ident && !kt_clean(ident, 1000)) SSH_FAIL("invalid identity file path");
+    size_t cl = strlen(cmd);
+    if (cl == 0 || cl > 100000) SSH_FAIL("the command is empty or longer than 100000 bytes");
+    int timeout_s, connect_s, max_bytes;
+    if (!kt_opt_int(opts, "timeout_s", 60, 1, 3600, &timeout_s) || !kt_opt_int(opts, "connect_s", 10, 1, 120, &connect_s) ||
+        !kt_opt_int(opts, "max_bytes", 4194304, 1, 1 << 28, &max_bytes)) SSH_FAIL("bad option value");
+    const char *kh = NULL;
+    Value *khv = kt_opt(opts, "known_hosts");
+    if (khv && khv->type == VAL_STRING) { if (!kt_clean(khv->as.string, 1000)) SSH_FAIL("invalid known_hosts path"); kh = khv->as.string; }
+    const char *stdin_data = ""; size_t stdin_len = 0;
+    Value *sv = kt_opt(opts, "stdin");
+    if (sv && sv->type == VAL_STRING) { stdin_data = sv->as.string; stdin_len = strlen(stdin_data); if (stdin_len > 4u * 1024u * 1024u) SSH_FAIL("stdin is larger than 4 MB"); }
+
+    char o_conn[48], o_strict[48], o_kh[1100], port[16], o_cfg[16];
+    snprintf(o_conn, sizeof o_conn, "ConnectTimeout=%d", connect_s);
+    snprintf(o_strict, sizeof o_strict, "StrictHostKeyChecking=%s", kt_opt_bool(opts, "accept_new") ? "accept-new" : "yes");
+    snprintf(port, sizeof port, "%d", (int)portd);
+    char *av[48]; int n = 0;
+#ifdef _WIN32
+    av[n++] = (char *)"ssh.exe";
+    snprintf(o_cfg, sizeof o_cfg, "NUL");
+#else
+    av[n++] = (char *)"ssh";
+    snprintf(o_cfg, sizeof o_cfg, "/dev/null");
+#endif
+    av[n++] = (char *)"-T";
+    if (!kt_opt_bool(opts, "use_ssh_config")) { av[n++] = (char *)"-F"; av[n++] = o_cfg; }
+    const char *fixed[] = { "BatchMode=yes", "PasswordAuthentication=no", "KbdInteractiveAuthentication=no", "ForwardAgent=no",
+                            "ForwardX11=no", "ClearAllForwardings=yes", "PermitLocalCommand=no", "ServerAliveInterval=5",
+                            "ServerAliveCountMax=3", NULL };
+    for (int i = 0; fixed[i]; i++) { av[n++] = (char *)"-o"; av[n++] = (char *)fixed[i]; }
+    av[n++] = (char *)"-o"; av[n++] = o_conn;
+    av[n++] = (char *)"-o"; av[n++] = o_strict;
+    if (kh) { snprintf(o_kh, sizeof o_kh, "UserKnownHostsFile=%s", kh); av[n++] = (char *)"-o"; av[n++] = o_kh; }
+    if (ident) { av[n++] = (char *)"-o"; av[n++] = (char *)"IdentitiesOnly=yes"; av[n++] = (char *)"-i"; av[n++] = (char *)ident; }
+    av[n++] = (char *)"-p"; av[n++] = port;
+    av[n++] = (char *)"-l"; av[n++] = (char *)user;
+    av[n++] = (char *)host;
+    av[n++] = (char *)cmd;
+    av[n] = NULL;
+
+    kh_buf out = { NULL, 0, 0 }, errb = { NULL, 0, 0 };
+    int code = -1;
+    int ran = kt_spawn(av, stdin_data, stdin_len, timeout_s, (size_t)max_bytes, &out, &errb, &code, err, sizeof err);
+    Value r = value_map_empty();
+    if (!ran) {
+        if (strstr(err, "was not found")) snprintf(err, sizeof err, "the ssh program was not found: install the OpenSSH client");
+        map_set(&r, "ok", value_bool(0)); map_set(&r, "exit_code", value_number(-1));
+        map_set(&r, "stdout", value_string("")); map_set(&r, "stderr", value_string("")); map_set(&r, "error", value_string(err));
+    } else {
+        char errtxt[300] = "";
+        if (code == 255 && errb.p && errb.len) {            // 255 = ssh itself failed (not the remote command)
+            size_t l = 0;
+            while (l < errb.len && errb.p[l] != '\n' && l < sizeof errtxt - 1) l++;
+            memcpy(errtxt, errb.p, l); errtxt[l] = '\0';
+        }
+        kh_buf_add(&out, "", 1);                              // NUL-terminate for value_string
+        if (errb.p) kh_buf_add(&errb, "", 1);
+        map_set(&r, "ok", value_bool(code == 0));
+        map_set(&r, "exit_code", value_number(code));
+        map_set(&r, "stdout", value_string(out.p ? out.p : ""));
+        map_set(&r, "stderr", value_string(errb.p ? errb.p : ""));
+        map_set(&r, "error", value_string(errtxt));
+    }
+    kh_buf_free(&out); kh_buf_free(&errb);
+    *result = r;
+    #undef SSH_FAIL
+}
+
 void requests_register_all(Environment *env) {
     env_define(env, "http_get",       value_native("http_get",       fn_http_get));
     env_define(env, "http_post",      value_native("http_post",      fn_http_post));
@@ -824,4 +1402,7 @@ void requests_register_all(Environment *env) {
     env_define(env, "http_configure", value_native("http_configure", fn_http_configure));
     env_define(env, "url_encode",     value_native("url_encode",     fn_url_encode));
     env_define(env, "url_decode",     value_native("url_decode",     fn_url_decode));
+    env_define(env, "_curl_ftp",      value_native("_curl_ftp",      fn_curl_ftp));
+    env_define(env, "_curl_smtp",     value_native("_curl_smtp",     fn_curl_smtp));
+    env_define(env, "_ssh_exec",      value_native("_ssh_exec",      fn_ssh_exec));
 }

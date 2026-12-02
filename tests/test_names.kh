@@ -1,0 +1,52 @@
+# The sqlite and json_db packages can now be imported TOGETHER: the sql_* and jdb_* names never clash
+# (the old db_open/db_exec/... names of the two packages replace each other).
+#   ./kosh tests/test_names.kh        (run from the project root)
+import "../packages/test/test.kh"
+import "../packages/sqlite/sqlite.kh"
+import "../packages/json_db/json_db.kh"
+
+let t = test_suite("sqlite + json_db imported together")
+remove_file("tests/_names.db")
+remove_file("tests/_names.json")
+
+let sdb = sql_open("tests/_names.db")
+t = test_true(t, "sql_exec create", sql_exec(sdb, "CREATE TABLE a (v TEXT)", []))
+t = test_true(t, "sql_exec insert", sql_exec(sdb, "INSERT INTO a VALUES (?)", ["x"]))
+t = test_eq(t, "sql_query", sql_query(sdb, "SELECT v FROM a", [])[0]["v"], "x")
+t = test_true(t, "sql_exec_many", sql_exec_many(sdb, ["INSERT INTO a VALUES ('y')", ["INSERT INTO a VALUES (?)", ["z"]]]))
+t = test_eq(t, "rows after exec_many", len(sql_query(sdb, "SELECT * FROM a", [])), 3)
+t = test_true(t, "sql_blob round trip", sql_is_blob(sql_query(sdb, "SELECT x'4100' AS b", [])[0]["b"]))
+t = test_true(t, "sql_busy_timeout", sql_busy_timeout(sdb, 50))
+
+let jdb = jdb_open("tests/_names.json")
+jdb = jdb_set(jdb, "k", 1)
+jdb = jdb_set(jdb, "j", 2)
+jdb = jdb_delete(jdb, "k")
+t = test_false(t, "jdb_delete removes the key", jdb_has(jdb, "k"))
+t = test_eq(t, "jdb_get", jdb_get(jdb, "j", 0), 2)
+t = test_eq(t, "jdb_keys", len(jdb_keys(jdb)), 1)
+t = test_not_nil(t, "jdb_save", jdb_save(jdb))
+
+# the two stay independent of each other
+t = test_eq(t, "sqlite still works after json_db was used", len(sql_query(sdb, "SELECT * FROM a", [])), 3)
+t = test_eq(t, "json_db file is intact", jdb_get(jdb_open("tests/_names.json"), "j", 0), 2)
+
+fn inc(db):
+    return jdb_set(db, "n", jdb_get(db, "n", 0) + 1)
+jdb_transaction("tests/_names.json", inc)
+jdb_transaction("tests/_names.json", inc)
+t = test_eq(t, "jdb_transaction applies each update", jdb_get(jdb_open("tests/_names.json"), "n", 0), 2)
+fn abort_it(db):
+    return nil
+t = test_nil(t, "a transaction that returns nil aborts and saves nothing", jdb_transaction("tests/_names.json", abort_it))
+t = test_eq(t, "...and the value is unchanged", jdb_get(jdb_open("tests/_names.json"), "n", 0), 2)
+fn bad_save(db):
+    db["load_error"] = "forced"
+    return db
+t = test_nil(t, "a refused save gives nil", jdb_transaction("tests/_names.json", bad_save))
+t = test_false(t, "no lock file is left", file_exists("tests/_names.json.lock"))
+
+sql_close(sdb)
+remove_file("tests/_names.db")
+remove_file("tests/_names.json")
+test_run(t)

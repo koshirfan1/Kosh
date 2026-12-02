@@ -116,6 +116,15 @@ typedef enum {
                              indices): super calls are rare enough that a
                              narrow variant isn't worth a second opcode. */
 
+    OP_PUSH_SELF_FAST,   /* no operands. Peephole for the statement `x = push(x, v)`, emitted
+                            right before the ordinary `OP_CALL 2`. Stack: [push][array][value].
+                            If `push` is the native push and the array's ONLY holders are the
+                            variable `x` and this stack slot (ref_count == 2), nobody else can
+                            observe the array, so the value is appended IN PLACE (amortised
+                            O(1) instead of copying the whole array: 40,000 pushes took 12 s)
+                            and the following OP_CALL is skipped. In every other case this
+                            opcode does nothing and OP_CALL runs the normal copying push. */
+
     OP_COUNT /* sentinel: always the total number of opcodes, must stay
                 last in this enum. Used by run_loop's computed-goto
                 dispatch to bounds-check a byte before indexing its

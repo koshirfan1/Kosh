@@ -204,6 +204,8 @@ jobs:
         ./kosh tests/test_quant.kh
         ./kosh tests/test_kbrain.kh
         ./kosh tests/test_swagger.kh
+        ./kosh tests/test_hardening_e.kh
+        ./kosh tests/test_names.kh
         ./kosh tests/test_openai.kh
         ./kosh tests/test_dns_doh.kh
 
@@ -321,6 +323,14 @@ jobs:
         python3 tests/kh/test_kh_install.py
         python3 tests/kh/test_ed25519.py
         python3 tests/kh/test_sign_registry.py
+
+    - name: FTP / FTPS / SMTP / SSH against real servers (Linux)
+      if: matrix.os == 'ubuntu-latest'
+      run: |
+        sudo apt-get install -y openssh-server curl
+        pip install pyftpdlib pyopenssl aiosmtpd cryptography
+        python3 tests/security/test_ftp_smtp.py
+        python3 tests/security/test_ssh.py
 
     - name: Run vision test suite (Linux/macOS)
       if: matrix.os != 'windows-latest'

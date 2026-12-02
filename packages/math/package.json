@@ -1,6 +1,6 @@
 {
   "name": "math",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "description": "Full 3D math library: vec2, vec3, vec4, mat4, quaternion, trig, interpolation, geometry — built for Kosh Engine and Kosh Studio",
   "author": "koshirfan1",
   "developer": "Irfan Khan",

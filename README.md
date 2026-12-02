@@ -100,17 +100,17 @@ There is no published pre-built binary release yet. Details, the Inno Setup inst
 |---|---|---|
 | [`webi`](docs/webi.md) | 1.4.0 | Lightweight web framework: routing, requests, responses, middleware, HTTP server |
 | `requests` | 1.2.0 | HTTP client v1.2 |
-| `sqlite` | 1.1.0 | SQL Database bridge for high-speed local data persistence *(needs libsqlite3 (dev headers) to build)* |
+| `sqlite` | 1.2.0 | SQL Database bridge for high-speed local data persistence *(needs libsqlite3 (dev headers) to build)* |
 | `vision` | 3.0.0 | Full classical computer-vision toolkit |
 | [`ocr`](docs/ocr.md) | 1.1.0 | Real OCR via Tesseract *(opt-in: build with `make OCR=1` (needs libtesseract))* |
 | [`tensor`](docs/tensor.md) | 2.0.0 | Native n-dimensional tensors with automatic differentiation |
-| [`nn`](docs/nn.md) | 1.0.0 | Minimal neural-network module on top of tensor |
+| [`nn`](docs/nn.md) | 1.1.0 | Minimal neural-network module on top of tensor |
 | `openai` | 2.1.0 | OpenAI API client |
-| `test` | 1.0.0 | Unit testing framework: assertions, test suites, pass/fail reporting |
+| `test` | 1.1.0 | Unit testing framework: assertions, test suites, pass/fail reporting |
 
-Also: `math`, `strings`, `collections`, `colors`, `argparse`, `validation`, `dotenv`, `uuid`, `events`, `logger`, `datetime`, `webi_auth`, `morgos`, `postman`, `swagger`, `fs`, `csv_io`, `json_db`, `orm`, `kbrain`, `nlp`, `quant`, `dns`.
+Also: `math`, `strings`, `collections`, `colors`, `argparse`, `validation`, `dotenv`, `uuid`, `events`, `logger`, `datetime`, `webi_auth`, `morgos`, `postman`, `swagger`, `fs`, `csv_io`, `json_db`, `orm`, `kbrain`, `nlp`, `quant`, `dns`, `ftp`, `smtp`, `ssh_client`.
 
-**Experimental, not implemented** (placeholders: every call reports failure instead of pretending to work, and `kh` warns before installing them): `webi_socket`, `ftp`, `grpc`, `mqtt`, `smtp`, `ssh_client`.
+**Experimental, not implemented** (placeholders: every call reports failure instead of pretending to work, and `kh` warns before installing them): `webi_socket`, `grpc`, `mqtt`.
 
 Full list by category, with versions: [docs/packages.md](docs/packages.md).
 <!-- PACKAGES:END -->

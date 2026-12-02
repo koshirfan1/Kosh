@@ -41,7 +41,7 @@ print PI                # 3.14159...
 
 ### Package status: stable or experimental
 
-A package whose `package.json` says `"status": "experimental"` (with a `"status_note"`) is not ready for production use. Today that means the six placeholders that have **no real implementation**: `ftp`, `grpc`, `mqtt`, `smtp`, `ssh_client` and `webi_socket`. They used to print a line and return success, so a program could believe an email had been sent or a file uploaded when nothing had happened. Since 1.0.1 every call reports failure (`false`, `nil`, or gRPC status `UNIMPLEMENTED`) and prints a `NOT IMPLEMENTED` message, and each package has an `xxx_is_implemented()` function that returns `false`.
+A package whose `package.json` says `"status": "experimental"` (with a `"status_note"`) is not ready for production use. Today that means the three placeholders that have **no real implementation**: `grpc`, `mqtt` and `webi_socket` (they need raw TLS sockets or HTTP/2, which Kosh does not have yet). `ftp`, `smtp` and `ssh_client` were placeholders until v0.022.0 and are now real (they run `curl` / the system `ssh`; see their file headers for the security defaults). The placeholders used to print a line and return success, so a program could believe an email had been sent or a file uploaded when nothing had happened. Since 1.0.1 every call reports failure (`false`, `nil`, or gRPC status `UNIMPLEMENTED`) and prints a `NOT IMPLEMENTED` message, and each package has an `xxx_is_implemented()` function that returns `false`.
 
 `kh` makes the status hard to miss: `kh install` prints a warning (also when the package is only a dependency), and `kh search`, `kh list`, `kh show` and `kh info` mark it `[experimental]` / `EXPERIMENTAL`. It still installs, because the point is to tell you, not to block you. For authors: `tools/gen_registry.py` copies the status into the registry and refuses an experimental package without a note, or whose registry description does not start with `EXPERIMENTAL`.
 
@@ -75,18 +75,18 @@ Every package installs the same way, regardless of category: `kh install <name>`
 
 | Package | Version | Description |
 |---|---|---|
-| `math` | 2.0.1 | Advanced math functions: sqrt, pow, gcd, primes, factorial, mean |
-| `strings` | 1.0.0 | String utilities: split, trim, replace, pad, repeat, contains, join |
-| `collections` | 1.0.0 | Functional array helpers: sort, filter, map_each, reduce, find, unique, chunk, zip, sort_by |
+| `math` | 2.1.0 | Advanced math functions: sqrt, pow, gcd, primes, factorial, mean |
+| `strings` | 1.1.0 | String utilities: split, trim, replace, pad, repeat, contains, join |
+| `collections` | 1.1.0 | Functional array helpers: sort, filter, map_each, reduce, find, unique, chunk, zip, sort_by |
 | `colors` | 1.0.0 | Terminal color output using ANSI codes: red, green, bold, boxes, etc. |
-| `argparse` | 1.0.0 | Command-line argument parser |
-| `validation` | 1.0.0 | Data validation utilities: emails, lengths, numeric checks |
+| `argparse` | 1.1.0 | Command-line argument parser |
+| `validation` | 1.1.0 | Data validation utilities: emails, lengths, numeric checks |
 | `dotenv` | 1.1.0 | Load environment variables from .env files |
 | `uuid` | 1.1.0 | Unique ID generation: uuid_v4 (CSPRNG), short IDs, named entity IDs, sequential counters, strict validation |
-| `events` | 1.0.1 | Event emitter system: on, emit, once, off, history — built for Kosh Engine game events |
+| `events` | 1.1.0 | Event emitter system: on, emit, once, off, history — built for Kosh Engine game events |
 | `logger` | 1.1.0 | Structured logger: debug/info/warn/error levels, file output, silent mode |
-| `test` | 1.0.0 | Unit testing framework: assertions, test suites, pass/fail reporting |
-| `datetime` | 1.0.1 | Date and time utilities: timer, elapsed, human-readable duration, sleep helpers |
+| `test` | 1.1.0 | Unit testing framework: assertions, test suites, pass/fail reporting |
+| `datetime` | 1.1.0 | Date and time utilities: timer, elapsed, human-readable duration, sleep helpers |
 
 ### Web: the webi ecosystem
 
@@ -95,7 +95,7 @@ Every package installs the same way, regardless of category: `kh install <name>`
 | [`webi`](webi.md) | 1.4.0 | Lightweight web framework: routing, requests, responses, middleware, HTTP server |
 | `webi_auth` | 2.0.0 | Signed, expiring bearer tokens (HMAC-SHA256) and fail-closed auth middleware for the Webi framework |
 | `webi_socket` ⚠️ | 1.0.1 | EXPERIMENTAL (not implemented): WebSocket placeholder for Webi. ws_route() is a plain GET route; ws_send/ws_broadcast return false. |
-| `morgos` | 1.0.0 | Morgan-style HTTP request logger for webi: colored status, elapsed time, response size — as a swappable after-hook |
+| `morgos` | 1.1.0 | Morgan-style HTTP request logger for webi: colored status, elapsed time, response size — as a swappable after-hook |
 
 ### HTTP, APIs & testing
 
@@ -110,11 +110,11 @@ Every package installs the same way, regardless of category: `kh install <name>`
 
 | Package | Version | Description |
 |---|---|---|
-| `fs` | 1.1.0 | File system utilities: read, write, append, copy, path helpers, JSON config |
-| `csv_io` | 1.1.0 | CSV file reader and writer |
-| `json_db` | 1.1.0 | Simple NoSQL database using JSON files |
-| `orm` | 1.1.0 | Simple Object-Relational Mapper for JSON databases |
-| `sqlite` | 1.1.0 | SQL Database bridge for high-speed local data persistence *(needs libsqlite3 (dev headers) to build)* |
+| `fs` | 1.2.0 | File system utilities: read, write, append, copy, path helpers, JSON config |
+| `csv_io` | 1.2.0 | CSV file reader and writer |
+| `json_db` | 1.2.0 | Simple NoSQL database using JSON files |
+| `orm` | 1.2.0 | Simple Object-Relational Mapper for JSON databases |
+| `sqlite` | 1.2.0 | SQL Database bridge for high-speed local data persistence *(needs libsqlite3 (dev headers) to build)* |
 
 ### Computer vision & OCR
 
@@ -128,9 +128,9 @@ Every package installs the same way, regardless of category: `kh install <name>`
 | Package | Version | Description |
 |---|---|---|
 | [`tensor`](tensor.md) | 2.0.0 | Native n-dimensional tensors with automatic differentiation |
-| [`nn`](nn.md) | 1.0.0 | Minimal neural-network module on top of tensor: Dense, ReLU, Sequential, MSE/cross-entropy losses, SGD and Adam optimizers. Requires the tensor package. |
+| [`nn`](nn.md) | 1.1.0 | Minimal neural-network module on top of tensor: Dense, ReLU, Sequential, MSE/cross-entropy losses, SGD and Adam optimizers. Requires the tensor package. |
 | `kbrain` | 1.1.0 | Simple machine learning and AI utilities |
-| `nlp` | 1.0.0 | Natural Language Processing and Sentiment Analysis |
+| `nlp` | 1.1.0 | Natural Language Processing and Sentiment Analysis |
 | `quant` | 1.1.0 | Accuracy-preserving quantization in pure Kosh: per-channel calibration, bias correction, outlier-aware sparse decomposition and mixed-precision strategies. |
 
 ### Networking & protocols
@@ -138,11 +138,11 @@ Every package installs the same way, regardless of category: `kh install <name>`
 | Package | Version | Description |
 |---|---|---|
 | `dns` | 1.1.0 | DNS lookups over DNS-over-HTTPS: validated names, URL-encoded queries, typed answers, https-only resolver |
-| `ftp` ⚠️ | 1.0.1 | EXPERIMENTAL (not implemented): FTP client placeholder. Every call reports failure; no file is transferred. |
+| `ftp` | 2.0.0 | FTP / FTPS / SFTP client (curl): TLS required by default, certificates verified, no secrets on the command line, atomic downloads. |
 | `grpc` ⚠️ | 1.0.1 | EXPERIMENTAL (not implemented): gRPC client placeholder. Every call returns status UNIMPLEMENTED; no call is made. |
 | `mqtt` ⚠️ | 1.0.1 | EXPERIMENTAL (not implemented): MQTT client placeholder. Publish/subscribe report failure; nothing is sent. |
-| `smtp` ⚠️ | 1.0.1 | EXPERIMENTAL (not implemented): SMTP placeholder. send_email() returns false; NO email is sent. |
-| `ssh_client` ⚠️ | 1.0.1 | EXPERIMENTAL (not implemented): SSH client placeholder. ssh_exec() returns nil; no remote command runs. |
+| `smtp` | 2.0.0 | SMTP client (curl): STARTTLS/TLS required by default, certificates verified, header injection refused, UTF-8 safe base64 body. |
+| `ssh_client` | 2.0.0 | SSH client (system OpenSSH): key authentication only, host keys always verified, no local shell, quoted arguments. |
 <!-- PACKAGES-TABLE:END -->
 
 Full detail on the packages below is in their own docs where noted; everything else is documented inline in its `.kh` source under `packages/<name>/`.

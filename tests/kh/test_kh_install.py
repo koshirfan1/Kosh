@@ -513,8 +513,10 @@ def test_signed_registry():
         k = Ed25519PrivateKey.generate()
         return k, k.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
 
-    def sign(e, k):
-        open(e.reg_path + ".sig", "w").write(k.sign(open(e.reg_path, "rb").read()).hex() + "\n")
+    def sign(e, k, serial=None):
+        serial = serial if serial is not None else int(__import__("time").time())
+        msg = b"kosh-registry-v2\n" + str(serial).encode() + b"\n" + open(e.reg_path, "rb").read()
+        open(e.reg_path + ".sig", "w").write("%d %s\n" % (serial, k.sign(msg).hex()))
 
     key, pub = keypair()
     other_key, other_pub = keypair()
@@ -576,14 +578,18 @@ def test_signed_registry():
     e = Env(); sign(e, key)
     good = open(e.reg_path + ".sig").read().strip()
     cases = {
-        "signature from another key": other_key.sign(open(e.reg_path, "rb").read()).hex(),
-        "flipped signature byte": good[:10] + ("0" if good[10] != "0" else "1") + good[11:],
+        "signature from another key": "%s %s" % (good.split()[0], other_key.sign(b"kosh-registry-v2\n" + good.split()[0].encode() + b"\n" + open(e.reg_path, "rb").read()).hex()),
+        "flipped signature byte": good[:20] + ("0" if good[20] != "0" else "1") + good[21:],
         "truncated signature": good[:100],
         "signature too long": good + "00",
-        "non-hex signature": "z" * 128,
+        "non-hex signature": good.split()[0] + " " + "z" * 128,
         "HTTP error text instead of a signature": "404: Not Found",
         "empty signature": "",
-        "all-zero signature": "0" * 128,
+        "all-zero signature": good.split()[0] + " " + "0" * 128,
+        "old format (no serial)": good.split()[1],
+        "serial edited, signature kept": str(int(good.split()[0]) + 1) + " " + good.split()[1],
+        "serial missing digits": " " + good.split()[1],
+        "serial too long": "1" * 16 + " " + good.split()[1],
     }
     for label, sigtxt in cases.items():
         open(e.reg_path + ".sig", "w").write(sigtxt + "\n")
@@ -595,7 +601,29 @@ def test_signed_registry():
     for label, badpub in (("short", pub[:60]), ("non-hex", "zz" * 32), ("long", pub + "00")):
         rc, out = e.kh("install", "colors", env=ENV(badpub))
         check("malformed public key (%s): refused" % label, rc != 0 and not e.is_installed("colors"), out)
+    # rollback protection: a genuinely signed but OLDER registry is refused once a newer one was seen
+    e.cleanup(); e = Env()
+    sign(e, key, serial=2000)
+    rc, out = e.kh("install", "colors", env=ENV(pub))
+    check("rollback: serial 2000 accepted the first time", rc == 0 and e.is_installed("colors"), out)
+    sign(e, key, serial=1999)
+    rc, out = e.kh("install", "strings", env=ENV(pub))
+    check("rollback: a genuinely signed OLDER registry (serial 1999) is refused", rc != 0 and "OLDER" in out and not e.is_installed("strings"), out)
+    sign(e, key, serial=2000)
+    rc, out = e.kh("install", "strings", env=ENV(pub))
+    check("rollback: the same serial is fine (re-running install)", rc == 0 and e.is_installed("strings"), out)
+    sign(e, key, serial=2001)
+    rc, out = e.kh("install", "math", env=ENV(pub))
+    check("rollback: a newer serial is accepted", rc == 0 and e.is_installed("math"), out)
+    sign(e, key, serial=2000)
+    rc, out = e.kh("search", "color", env=ENV(pub))
+    check("rollback: after 2001 was seen, 2000 is refused (search too)", rc != 0 and "OLDER" in out, out)
+    # the memory is per key: another mirror key starts fresh
+    sign(e, other_key, serial=5)
+    rc, out = e.kh("search", "color", env=ENV(other_pub))
+    check("rollback: the state is per public key", rc == 0, out)
     check("refused registries leave no staging directories", not e.leftovers())
+    sign(e, key, serial=3000)
     rc, out = e.kh("install", "orm", env=ENV(pub))
     check("signed: a package with a dependency installs both", rc == 0 and e.is_installed("orm") and e.is_installed("json_db"), out)
     e.cleanup()
@@ -621,7 +649,7 @@ def test_real_registry():
             if d not in names:
                 problems.append("%s: dependency %s is not in the registry" % (name, d))
     check("every package in the real registry ships all its files with a current checksum and valid dependencies", not problems, "\n       ".join(problems[:8]))
-    placeholders = ("ftp", "grpc", "mqtt", "smtp", "ssh_client", "webi_socket")
+    placeholders = ("grpc", "mqtt", "webi_socket")
     bad = []
     for n in placeholders:
         ent = [p for p in reg["packages"] if p["name"] == n][0]
@@ -630,7 +658,14 @@ def test_real_registry():
             bad.append("%s: registry entry is not marked experimental" % n)
         if pj.get("status") != "experimental":
             bad.append("%s: package.json is not marked experimental" % n)
-    check("the six packages with no real implementation (ftp grpc mqtt smtp ssh_client webi_socket) are marked experimental", not bad, "\n       ".join(bad))
+    check("the three packages with no real implementation (grpc mqtt webi_socket) are marked experimental", not bad, "\n       ".join(bad))
+    real = []
+    for n in ("ftp", "smtp", "ssh_client"):
+        ent = [p for p in reg["packages"] if p["name"] == n][0]
+        pj = json.load(open(os.path.join(SRC_PACKAGES, n, "package.json"), encoding="utf-8"))
+        if ent.get("status") == "experimental" or pj.get("status") == "experimental" or ent["description"].startswith("EXPERIMENTAL"):
+            real.append(n)
+    check("ftp, smtp and ssh_client (real since v0.022.0) are NOT marked experimental", not real, str(real))
     stable_with_note = [p["name"] for p in reg["packages"] if p.get("status") not in (None, "experimental")]
     check("status is either absent or 'experimental'", not stable_with_note, stable_with_note)
 

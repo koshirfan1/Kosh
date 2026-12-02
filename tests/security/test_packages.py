@@ -665,6 +665,68 @@ def test_sqlite_lock():
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
+# --------------------------------------------------------------------------- locking
+def test_locking():
+    """json_db.db_transaction, orm_create and fs_append lose no update across processes; stale and foreign locks are handled."""
+    import json, time
+    posix = os.name != "nt"
+    base = tempfile.mkdtemp(prefix="kosh_lock_")
+    N, K = 6, 25
+    b = base.replace("\\", "/")
+    try:
+        def run_many(src_for_worker):
+            procs = []
+            for w in range(N):
+                f = os.path.join(base, "w%d.kh" % w)
+                open(f, "w").write(src_for_worker(w))
+                procs.append(subprocess.Popen([KOSH, f], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+            return [(p.communicate(), p.returncode) for p in procs]
+
+        run_many(lambda w: 'import "json_db"\nfn bump(db):\n    return db_set(db, "n", db_get(db, "n", 0) + 1)\nlet i = 0\nwhile i < %d:\n    db_transaction("%s/counter.json", bump)\n    i = i + 1\n' % (K, b))
+        n = json.load(open(os.path.join(base, "counter.json")))["n"]
+        check("db_transaction: %d processes x %d increments lose nothing" % (N, K), n == N * K, "counter = %d" % n)
+
+        run_many(lambda w: 'import "fs"\nlet i = 0\nwhile i < %d:\n    fs_append("%s/log.txt", "w%d line\\n")\n    i = i + 1\n' % (K, b, w))
+        lines = open(os.path.join(base, "log.txt")).read().splitlines()
+        check("fs_append: %d processes x %d lines lose nothing" % (N, K), len(lines) == N * K, "lines = %d" % len(lines))
+
+        tbl = "lock_test_rows_%d" % os.getpid()
+        run_many(lambda w: 'import "orm"\nlet m = orm_model("%s")\nlet i = 0\nwhile i < %d:\n    m = orm_create(m, {"p": %d, "i": i})\n    i = i + 1\n' % (tbl, K, w))
+        tf = os.path.join(ROOT, tbl + ".json")
+        rows = json.load(open(tf))["items"]
+        os.remove(tf)
+        check("orm_create: %d processes x %d rows lose nothing" % (N, K), len(rows) == N * K, "rows = %d" % len(rows))
+        check("no lock file is left behind", not [f for f in os.listdir(base) if f.endswith(".lock")] and not os.path.exists(tf + ".lock"), os.listdir(base))
+
+        # basic semantics
+        target = b + "/thing"
+        rc, out = kosh_src('print file_lock("%s", 100)\nprint file_lock("%s", 100)\nprint file_unlock("%s")\nprint file_unlock("%s")\nprint file_lock("%s", 100)\n' % ((target,) * 5))
+        check("lock: acquire, second try times out, unlock, double unlock is false, re-acquire", out.split() == ["true", "false", "true", "false", "true"], out)
+        os.remove(target + ".lock")
+
+        # a stale lock (holder died) is broken at once
+        if posix:
+            open(target + ".lock", "w").write("999999 %d" % int(time.time()))
+            t0 = time.time()
+            rc, out = kosh_src('print file_lock("%s", 3000)\n' % target)
+            check("lock held by a dead pid is broken immediately", out.split() == ["true"] and time.time() - t0 < 2, (out, time.time() - t0))
+            os.remove(target + ".lock")
+            # a lock held by a LIVE other process (pid 1) is respected, and unlock does not free it
+            open(target + ".lock", "w").write("1 %d" % int(time.time()))
+            rc, out = kosh_src('print file_lock("%s", 300)\nprint file_unlock("%s")\n' % (target, target))
+            check("lock held by a live foreign process is respected (times out)", out.split()[0] == "false", out)
+            check("file_unlock refuses to remove someone else's lock", out.split()[1] == "false" and os.path.exists(target + ".lock"), out)
+            os.remove(target + ".lock")
+        # an ancient lock is stale even if its pid looks alive
+        open(target + ".lock", "w").write("1 %d" % (int(time.time()) - 3600))
+        rc, out = kosh_src('print file_lock("%s", 300)\n' % target)
+        check("an hour-old lock is broken", out.split() == ["true"], out)
+        # bad arguments
+        rc, out = kosh_src('print file_lock(5)\nprint file_lock("%s", -1)\nprint file_unlock(nil)\n' % target)
+        check("bad lock arguments give false, not a crash", out.split() == ["false", "false", "false"], out)
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
 def run():
     test_uuid()
     test_webi_auth_wire()
@@ -674,6 +736,7 @@ def run():
     test_session_and_retry_wire()
     test_files()
     test_sqlite_lock()
+    test_locking()
     print("\n  %d/%d passed   |   %d failed" % (passed, passed + failed, failed))
     return 1 if failed else 0
 

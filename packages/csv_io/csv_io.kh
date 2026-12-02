@@ -1,4 +1,4 @@
-# Kosh CSV I/O Package v1.1.0
+# Kosh CSV I/O Package v1.2.0
 # Usage: import "csv_io"
 #
 #   let rows = csv_read("people.csv")          # array of maps (header row = keys)
@@ -16,6 +16,10 @@
 # single quote so spreadsheets do not run it as a formula (CSV injection).
 # Numbers are never altered. Turn it off with
 #   csv_write_opts(path, rows, {"formula_protection": false})
+#
+# Column order: by default the columns follow the first row's key order (maps keep insertion
+# order, so {"name": .., "age": ..} gives name,age), then any new keys from later rows. To choose
+# the columns and their order yourself (and drop the rest) pass {"columns": ["name", "age"]}.
 #
 # Speed: parsing is a character loop in Kosh, fine for files up to a few
 # MB; use sqlite for anything bigger.
@@ -125,9 +129,16 @@ fn csv_stringify_opts(rows, opts):
         protect = opts["formula_protection"]
     if len(rows) == 0:
         return ""
-    # Columns: first row's keys, then any new keys from later rows.
+    # Columns: the caller's "columns" list if given, else the first row's keys, then any new keys
+    # from later rows.
     let headers = []
+    let explicit = false
+    if opts != nil and has(opts, "columns") and type(opts["columns"]) == "array":
+        headers = opts["columns"]
+        explicit = true
     for r in rows:
+        if explicit:
+            break
         for k in keys(r):
             let seen = false
             for h in headers:

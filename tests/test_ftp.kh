@@ -1,13 +1,44 @@
-# ftp is an EXPERIMENTAL placeholder: no FTP code exists. These tests pin the
-# honest behaviour: every operation reports failure instead of pretending.
+# ftp package: offline unit tests (no server needed). The behaviour against real FTP / FTPS servers is
+# tested in tests/security/test_ftp_smtp.py.
 import "../packages/ftp/ftp.kh"
 import "../packages/test/test.kh"
 
-let t = test_suite("FTP (experimental placeholder)")
-let client = ftp_client("ftp.example.com", "user", "pass")
-t = test_eq(t, "host kept", client["host"], "ftp.example.com")
-t = test_false(t, "client says it is not implemented", client["implemented"])
-t = test_false(t, "ftp_is_implemented() is false", ftp_is_implemented())
-t = test_false(t, "ftp_upload reports FAILURE, not success", ftp_upload(client, "test.txt", "/remote/test.txt"))
-t = test_false(t, "ftp_download reports FAILURE, not success", ftp_download(client, "/remote/test.txt", "local.txt"))
+let t = test_suite("FTP package (offline)")
+let c = ftp_client("ftp.example.com", "user", "TOP-SECRET-PW")
+t = test_true(t, "ftp_is_implemented() is true", ftp_is_implemented())
+t = test_eq(t, "host kept", c["host"], "ftp.example.com")
+t = test_eq(t, "default scheme is explicit-TLS ftp", c["scheme"], "ftp")
+t = test_eq(t, "the password is masked in the client", c["pass"], "****")
+t = test_false(t, "the password is nowhere in the printed client", contains(str(c), "TOP-SECRET-PW"))
+t = test_nil(t, "empty host refused", ftp_client("", "u", "p"))
+t = test_nil(t, "host with a slash refused", ftp_client("a/b", "u", "p"))
+t = test_nil(t, "host with a space refused", ftp_client("a b", "u", "p"))
+t = test_nil(t, "host starting with - refused", ftp_client("-oX", "u", "p"))
+t = test_nil(t, "host with a control character refused", ftp_client("a\nb", "u", "p"))
+t = test_nil(t, "user with a colon refused", ftp_client("h", "a:b", "p"))
+t = test_nil(t, "password with a newline refused", ftp_client("h", "u", "p\nQUIT"))
+t = test_nil(t, "unknown scheme refused", ftp_client_opts("h", "u", "p", {"scheme": "http"}))
+t = test_nil(t, "port 0 refused", ftp_client_opts("h", "u", "p", {"port": 0}))
+t = test_nil(t, "port 70000 refused", ftp_client_opts("h", "u", "p", {"port": 70000}))
+t = test_nil(t, "fractional port refused", ftp_client_opts("h", "u", "p", {"port": 21.5}))
+t = test_not_nil(t, "bracketed IPv6 host accepted", ftp_client("[::1]", "u", "p"))
+t = test_eq(t, "sftp scheme accepted", ftp_client_opts("h", "u", "p", {"scheme": "sftp"})["scheme"], "sftp")
+let c2 = ftp_configure(c, {"port": 2121, "allow_plaintext": true})
+t = test_eq(t, "ftp_configure sets the port", c2["port"], 2121)
+t = test_true(t, "ftp_configure merges options", c2["opts"]["allow_plaintext"])
+# remote paths are validated before anything is sent
+let local = "tests/_ftp_local.txt"
+write_file(local, "x")
+t = test_false(t, "upload refuses a .. path", ftp_upload(c, local, "/../etc/passwd"))
+t = test_false(t, "upload refuses a control character in the path", ftp_upload(c, local, "/a\nb"))
+t = test_false(t, "delete refuses a name with /", ftp_delete(c, "/", "a/b"))
+remove_file(local)
+# a closed local port fails fast and cleanly (and says why) instead of hanging or pretending
+let dead = ftp_client_opts("127.0.0.1", "u", "p", {"port": 1, "allow_plaintext": true, "connect_s": 2, "timeout_s": 5})
+write_file(local, "x")
+let r = ftp_try_upload(dead, local, "/x.txt")
+t = test_false(t, "connection refused is reported as failure", r["ok"])
+t = test_true(t, "...with a reason", len(r["error"]) > 0)
+t = test_nil(t, "list on a dead server is nil", ftp_list(dead, "/"))
+remove_file(local)
 test_run(t)

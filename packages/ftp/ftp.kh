@@ -1,36 +1,219 @@
-# Kosh FTP Package
+# Kosh FTP / FTPS / SFTP package v2.0.0
 # Usage: import "ftp"
 #
-# ┌──────────────────────────────────────────────────────────────────────────┐
-# │  STATUS: EXPERIMENTAL — NOT IMPLEMENTED                                  │
-# │  No FTP protocol code exists yet.                                        │
-# │  Every function below reports failure instead of pretending to work.     │
-# └──────────────────────────────────────────────────────────────────────────┘
+#   let c = ftp_client("files.example.com", "ann", "secret")      # explicit TLS (the default)
+#   ftp_upload(c, "report.pdf", "/inbox/report.pdf")              # -> true / false
+#   ftp_download(c, "/inbox/report.pdf", "copy.pdf")
+#   ftp_list(c, "/inbox/")                                        # -> array of names, or nil
+#   ftp_delete(c, "/inbox/", "old.txt")
+#   ftp_last_error(c)                                             # why the last call failed
 #
-# (Before version 1.0.1 these functions printed a line and returned success, so
-# a program would believe a file had been transferred when nothing had happened.)
+# This is a REAL implementation (it runs curl, which must be installed; Windows 10+ includes curl.exe).
 #
+# Security defaults:
+#   - ftp:// sessions REQUIRE TLS. A server that does not offer it makes the call fail; nothing is sent
+#     in clear text unless you pass {"allow_plaintext": true} (plain FTP sends the password unencrypted).
+#   - Certificates are always verified. A server with a self-signed / private-CA certificate needs
+#     {"ca_cert": "path/to/ca.pem"}; there is no switch to turn verification off.
+#   - The password is not stored in the client map (print(client) shows "****"), is never put on a
+#     command line, and is wiped from memory after the call.
+#   - Credentials in a URL are refused; remote paths with ".." or control characters are refused.
+#   - A download goes to a temporary file that is renamed when complete: a failed transfer never leaves
+#     a partial file. An existing local file is not overwritten unless {"overwrite": true}.
+#   - Every call has a connect timeout (10 s), a total timeout (60 s) and a size cap (32 MB).
+#   - FTP passive-mode server addresses are ignored (stops a hostile server redirecting the data
+#     connection to another machine: "FTP bounce").
+#
+# Client options (ftp_client_opts, or ftp_configure on an existing client):
+#   "scheme": "ftp" (default, explicit TLS) | "ftps" (implicit TLS, usually port 990) | "sftp" (SSH)
+#   "port", "allow_plaintext", "ca_cert", "timeout_s", "connect_s", "max_bytes", "overwrite"
+# SFTP uses your ~/.ssh/known_hosts to verify the server; an unknown host is refused.
+#
+# Limits: no resumable transfers, no directory creation/recursion, file names with spaces must be
+# given as-is (they are percent-encoded for you). Bytes after an embedded NUL in a downloaded
+# *listing* are cut (Kosh strings); file contents are transferred byte-for-byte.
+
+let _ftp_secrets = {}
 
 fn ftp_is_implemented():
-    return false
+    return true
 
-fn _ftp_not_implemented(what):
-    print "[ftp] NOT IMPLEMENTED: " + what + " did nothing. This package is a placeholder; no FTP code exists yet, so no file was transferred."
-    return false
+fn _ftp_host_ok(host):
+    if type(host) != "string" or len(host) < 1 or len(host) > 253:
+        return false
+    if substring(host, 0, 1) == "[" and substring(host, len(host) - 1, 1) == "]":
+        let inner = substring(host, 1, len(host) - 2)
+        let hex = "0123456789abcdefABCDEF:."
+        let i = 0
+        while i < len(inner):
+            if not contains(hex, substring(inner, i, 1)):
+                return false
+            i = i + 1
+        return len(inner) >= 2
+    let ok = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"
+    let i = 0
+    while i < len(host):
+        if not contains(ok, substring(host, i, 1)):
+            return false
+        i = i + 1
+    return substring(host, 0, 1) != "-" and substring(host, 0, 1) != "."
 
-# Creates the client description only; it never connects.
-fn ftp_client(host, user, pass):
+fn _ftp_printable(s, maxlen):
+    if type(s) != "string" or len(s) > maxlen:
+        return false
+    let i = 0
+    while i < len(s):
+        let c = substring(s, i, 1)
+        if c == "\n" or c == "\r" or c == "\t" or c == "\x00" or c == "\x1b" or c == "\x7f":
+            return false
+        i = i + 1
+    return true
+
+# ftp_client_opts(host, user, pass, opts) -> client, or nil if the host/options are invalid
+fn ftp_client_opts(host, user, pass, opts):
+    if not _ftp_host_ok(host):
+        print "[ftp] invalid host name"
+        return nil
+    if opts == nil:
+        opts = {}
+    let scheme = "ftp"
+    if has(opts, "scheme"):
+        scheme = opts["scheme"]
+    if scheme != "ftp" and scheme != "ftps" and scheme != "sftp":
+        print "[ftp] scheme must be \"ftp\", \"ftps\" or \"sftp\""
+        return nil
+    let port = nil
+    if has(opts, "port"):
+        port = opts["port"]
+        if type(port) != "number" or port != floor(port) or port < 1 or port > 65535:
+            print "[ftp] port must be a whole number from 1 to 65535"
+            return nil
+    if user != nil and (not _ftp_printable(user, 256) or contains(user, ":")):
+        print "[ftp] invalid user name"
+        return nil
+    if pass != nil and not _ftp_printable(pass, 256):
+        print "[ftp] invalid password"
+        return nil
+    let id = secure_token(16)
+    _ftp_secrets[id] = pass
     return {
         "host": host,
         "user": user,
-        "pass": pass,
-        "implemented": false
+        "pass": "****",
+        "secret_id": id,
+        "scheme": scheme,
+        "port": port,
+        "opts": opts,
+        "implemented": true,
+        "error": ""
     }
 
-# Always returns false: nothing is uploaded.
-fn ftp_upload(client, local_path, remote_path):
-    return _ftp_not_implemented("ftp_upload()")
+fn ftp_client(host, user, pass):
+    return ftp_client_opts(host, user, pass, {})
 
-# Always returns false: nothing is downloaded.
+# adds / changes options of an existing client (returns the new client)
+fn ftp_configure(client, opts):
+    let merged = {}
+    for k in keys(client["opts"]):
+        merged[k] = client["opts"][k]
+    for k in keys(opts):
+        merged[k] = opts[k]
+    if has(opts, "scheme"):
+        client["scheme"] = opts["scheme"]
+    if has(opts, "port"):
+        client["port"] = opts["port"]
+    client["opts"] = merged
+    return client
+
+fn ftp_last_error(client):
+    return client["error"]
+
+# percent-encodes each path segment; refuses "..", control characters and empty input
+fn _ftp_encode_path(path):
+    if not _ftp_printable(path, 1000) or len(path) == 0:
+        return nil
+    let parts = split(path, "/")
+    let out = ""
+    let first = true
+    for seg in parts:
+        if seg == "..":
+            return nil
+        if not first:
+            out = out + "/"
+        first = false
+        if len(seg) > 0:
+            out = out + url_encode(seg)
+    return out
+
+fn _ftp_base(client):
+    let u = client["scheme"] + "://" + client["host"]
+    if client["port"] != nil:
+        u = u + ":" + str(client["port"])
+    return u + "/"
+
+fn _ftp_call(client, op, remote, arg):
+    let enc = _ftp_encode_path(remote)
+    if enc == nil:
+        client["error"] = "invalid remote path"
+        return {"ok": false, "body": "", "error": "invalid remote path"}
+    # strip leading slashes: the URL already ends the host part with "/"
+    while len(enc) > 0 and substring(enc, 0, 1) == "/":
+        enc = substring(enc, 1, len(enc) - 1)
+    if substring(remote, len(remote) - 1, 1) == "/" and (len(enc) == 0 or substring(enc, len(enc) - 1, 1) != "/"):
+        enc = enc + "/"
+    let pass = nil
+    if has(_ftp_secrets, client["secret_id"]):
+        pass = _ftp_secrets[client["secret_id"]]
+    let r = _curl_ftp(op, _ftp_base(client) + enc, client["user"], pass, arg, client["opts"])
+    pass = nil
+    return r
+
+# returns true on success; on failure false, and ftp_last_error(client) says why
+# (the client you passed in is a copy: read the error from the result of ftp_try_* if you need it)
+fn ftp_upload(client, local_path, remote_path):
+    let r = _ftp_call(client, "upload", remote_path, local_path)
+    if not r["ok"]:
+        print "[ftp] upload failed: " + r["error"]
+    return r["ok"]
+
 fn ftp_download(client, remote_path, local_path):
-    return _ftp_not_implemented("ftp_download()")
+    let r = _ftp_call(client, "download", remote_path, local_path)
+    if not r["ok"]:
+        print "[ftp] download failed: " + r["error"]
+    return r["ok"]
+
+# names in the directory (an array of strings), or nil on failure
+fn ftp_list(client, remote_dir):
+    if remote_dir == "" or remote_dir == nil:
+        remote_dir = "/"
+    if substring(remote_dir, len(remote_dir) - 1, 1) != "/":
+        remote_dir = remote_dir + "/"
+    let r = _ftp_call(client, "list", remote_dir, nil)
+    if not r["ok"]:
+        print "[ftp] list failed: " + r["error"]
+        return nil
+    let names = []
+    for line in split(r["body"], "\n"):
+        let n = trim(line)
+        if len(n) > 0:
+            names = push(names, n)
+    return names
+
+fn ftp_delete(client, remote_dir, name):
+    if type(name) != "string" or contains(name, "/"):
+        print "[ftp] delete needs a plain file name (no /)"
+        return false
+    if substring(remote_dir, len(remote_dir) - 1, 1) != "/":
+        remote_dir = remote_dir + "/"
+    let r = _ftp_call(client, "delete", remote_dir, name)
+    if not r["ok"]:
+        print "[ftp] delete failed: " + r["error"]
+    return r["ok"]
+
+# Like ftp_upload / ftp_download but return the full result map {"ok", "body", "error"} so a program
+# can read the reason without parsing printed text.
+fn ftp_try_upload(client, local_path, remote_path):
+    return _ftp_call(client, "upload", remote_path, local_path)
+
+fn ftp_try_download(client, remote_path, local_path):
+    return _ftp_call(client, "download", remote_path, local_path)

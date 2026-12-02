@@ -1,10 +1,13 @@
-# Kosh ORM (Object-Relational Mapper) v1.1.0
+# Kosh ORM (Object-Relational Mapper) v1.2.0
 # Usage: import "orm"
 #
 # Rows are stored as JSON in "<table>.json" in the current directory.
 #
 #   let users = orm_model("users")
 #   users = orm_create(users, {"name": "Ann"})
+#
+# Concurrency: orm_create takes a lock file (<table>.json.lock) around its read-modify-write, so
+# several processes can create rows at once without losing any.
 #
 # Table names must be letters, digits and underscores only, so a table
 # name can never become a file path ("../x" and "/etc/x" are refused).
@@ -72,15 +75,23 @@ fn orm_create(model, data):
     if problem != nil:
         model["error"] = problem
         return model
-    # Reload so rows saved by other callers are not lost.
-    let db = db_open(model["table"] + ".json")
+    # Lock the table file for the whole read-modify-write: two processes creating rows at the same
+    # time used to lose one of them (each loaded, appended and saved over the other).
+    let file = model["table"] + ".json"
+    if not file_lock(file, 10000):
+        model["error"] = "could not lock " + file
+        return model
+    let db = db_open(file)
     if db["load_error"] != nil:
+        file_unlock(file)
         model["error"] = db["load_error"]
         return model
     let items = db_get(db, "items", [])
     items = push(items, data)
     db = db_set(db, "items", items)
-    if db_save(db) == nil:
+    let saved = db_save(db)
+    file_unlock(file)
+    if saved == nil:
         model["error"] = "could not save"
         return model
     model["db"] = db

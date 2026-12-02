@@ -1,12 +1,24 @@
-# Kosh JSON Database v1.1.0
+# Kosh JSON Database v1.2.0
 # Usage: import "json_db"
 #
 # A tiny whole-file JSON store: db_open loads it, db_set/db_delete change
 # the in-memory copy, db_save writes it back atomically (temp file +
 # rename), so a crash mid-save cannot corrupt or truncate the file.
 #
-# NOT safe for several processes writing the same file at once (there is
-# no locking): the last db_save wins. Use one writer, or sqlite.
+# Names: db_open/db_save/... clash with the sqlite package's db_open/db_exec (importing both lets the
+# later one silently replace the earlier). Use the jdb_* names in new code (jdb_open, jdb_get, jdb_set,
+# jdb_has, jdb_delete, jdb_keys, jdb_save, jdb_transaction); the db_* names stay for old programs.
+#
+# Several processes: db_open + db_set + db_save is a read-modify-write, so two processes doing it
+# at once lose one update (the last db_save wins). To make the whole cycle safe use
+# db_transaction, which holds a lock file (path + ".lock") while your function runs:
+#
+#   fn add_one(db):
+#       return db_set(db, "n", db_get(db, "n", 0) + 1)
+#   db_transaction("counter.json", add_one)     # safe from any number of processes
+#
+# The lock is advisory (it only protects programs that use it) and is broken automatically if
+# the holder died. A transaction waits up to 10 seconds for the lock, then gives up (nil).
 
 fn db_open(path):
     let content = read_file(path)
@@ -58,3 +70,50 @@ fn db_save(db):
         return nil
     let content = json_encode(db["data"])
     return write_file_atomic(db["path"], content)
+
+# Locked read-modify-write. update_fn receives the freshly loaded db and must return the
+# (changed) db, or nil to abort without saving. Returns the saved db, or nil if the lock could not
+# be taken in 10 s, the file is corrupt, update_fn aborted, or the save failed.
+fn db_transaction(path, update_fn):
+    if not file_lock(path, 10000):
+        print "db_transaction: could not lock " + path + " (another process holds it)"
+        return nil
+    let db = db_open(path)
+    if db["load_error"] != nil:
+        print "db_transaction: " + path + " " + db["load_error"]
+        file_unlock(path)
+        return nil
+    let changed = update_fn(db)
+    if changed == nil:
+        file_unlock(path)
+        return nil
+    let saved = db_save(changed)
+    file_unlock(path)
+    if saved == nil:
+        return nil
+    return changed
+
+# ---- jdb_* names (no clash with the sqlite package) -------------------------------------------
+fn jdb_open(path):
+    return db_open(path)
+
+fn jdb_get(db, key, default_val):
+    return db_get(db, key, default_val)
+
+fn jdb_set(db, key, val):
+    return db_set(db, key, val)
+
+fn jdb_has(db, key):
+    return db_has(db, key)
+
+fn jdb_delete(db, key):
+    return db_delete(db, key)
+
+fn jdb_keys(db):
+    return db_keys(db)
+
+fn jdb_save(db):
+    return db_save(db)
+
+fn jdb_transaction(path, update_fn):
+    return db_transaction(path, update_fn)

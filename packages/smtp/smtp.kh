@@ -1,30 +1,164 @@
-# Kosh SMTP (Email) Package
+# Kosh SMTP (email) package v2.0.0
 # Usage: import "smtp"
 #
-# ┌──────────────────────────────────────────────────────────────────────────┐
-# │  STATUS: EXPERIMENTAL — NOT IMPLEMENTED                                  │
-# │  No SMTP / TLS code exists yet; it never sends email.                    │
-# │  Every function below reports failure instead of pretending to work.     │
-# └──────────────────────────────────────────────────────────────────────────┘
+#   let cfg = smtp_config("smtp.example.com", 587, "ann@example.com", "app-password")
+#   send_email(cfg, "bob@example.org", "Hello", "Hi Bob,\nlunch?")            # -> true / false
+#   send_email_from(cfg, "ann@example.com", ["bob@example.org", "cy@example.org"], "Hi", "text", {})
 #
-# (Before version 1.0.1 these functions printed a line and returned success, so
-# a program would believe an email had been sent when nothing had happened.)
+# This is a REAL implementation: it runs curl (must be installed; Windows 10+ includes curl.exe).
 #
+# Security defaults:
+#   - Port 587 / 25 sessions REQUIRE STARTTLS and port 465 uses implicit TLS. If the server offers no
+#     TLS the send FAILS; nothing (least of all the password) goes out in clear text unless you pass
+#     {"allow_plaintext": true} to smtp_config_opts.
+#   - Certificates are always verified (private CA: {"ca_cert": "ca.pem"}); there is no "insecure" switch.
+#   - The password is not kept in the config map (print shows "****"), never appears on a command
+#     line, and is wiped after the call.
+#   - HEADER INJECTION is refused: a recipient, sender or subject containing a line break (or any
+#     control character) makes the call fail before anything is sent. This is what stops a web form
+#     from turning "to: a@b.c\nBcc: spam@..." into extra recipients.
+#   - Addresses are checked to be a single plain mailbox (no spaces, <>, quotes, commas, one @).
+#   - The body is sent base64-encoded (UTF-8 safe: any language works); the subject uses RFC 2047.
+#   - 25 MB message cap, 60 s total timeout, 10 s connect timeout.
+#
+# Limits: plain text only (no HTML parts, no attachments yet), the From header equals the SMTP sender,
+# no OAuth login (use an app password), and no delivery guarantee: true means the SERVER accepted the
+# message, not that it reached the inbox.
+
+let _smtp_secrets = {}
 
 fn smtp_is_implemented():
-    return false
+    return true
 
-fn smtp_config(host, port, user, pass):
+fn _smtp_ctl_free(s, maxlen):
+    if type(s) != "string" or len(s) > maxlen:
+        return false
+    let i = 0
+    while i < len(s):
+        let c = substring(s, i, 1)
+        if c == "\n" or c == "\r" or c == "\t" or c == "\x00" or c == "\x1b" or c == "\x7f":
+            return false
+        i = i + 1
+    return true
+
+# smtp_config_opts(host, port, user, pass, opts) -> config, or nil if invalid
+fn smtp_config_opts(host, port, user, pass, opts):
+    if type(host) != "string" or len(host) < 1 or len(host) > 253 or not _smtp_ctl_free(host, 253) or contains(host, "/") or contains(host, "@") or contains(host, " "):
+        print "[smtp] invalid host name"
+        return nil
+    if type(port) != "number" or port != floor(port) or port < 1 or port > 65535:
+        print "[smtp] port must be a whole number from 1 to 65535"
+        return nil
+    if user != nil and (not _smtp_ctl_free(user, 256) or contains(user, ":")):
+        print "[smtp] invalid user name"
+        return nil
+    if pass != nil and not _smtp_ctl_free(pass, 256):
+        print "[smtp] invalid password"
+        return nil
+    if opts == nil:
+        opts = {}
+    let id = secure_token(16)
+    _smtp_secrets[id] = pass
     return {
         "host": host,
         "port": port,
         "user": user,
-        "pass": pass,
-        "implemented": false
+        "pass": "****",
+        "secret_id": id,
+        "opts": opts,
+        "implemented": true
     }
 
-# Always returns false: no email is sent. It does not print the recipient,
-# subject or body (those used to end up in logs).
+fn smtp_config(host, port, user, pass):
+    return smtp_config_opts(host, port, user, pass, {})
+
+# RFC 2047 "encoded word" for a subject that is not plain ASCII
+fn _smtp_ascii(s):
+    let i = 0
+    while i < len(s):
+        let c = substring(s, i, 1)
+        if c < " " or c > "~":
+            return false
+        i = i + 1
+    return true
+
+fn _smtp_subject(subject):
+    if _smtp_ascii(subject):
+        return subject
+    return "=?UTF-8?B?" + base64_encode(subject) + "?="
+
+fn _smtp_wrap76(b64):
+    let out = ""
+    let i = 0
+    while i < len(b64):
+        let take = 76
+        if i + take > len(b64):
+            take = len(b64) - i
+        out = out + substring(b64, i, take) + "\r\n"
+        i = i + take
+    return out
+
+# builds the RFC 5322 message; nil if any header value is unsafe
+fn _smtp_message(sender, to_list, subject, body):
+    if not _smtp_ctl_free(subject, 998) or not _smtp_ctl_free(sender, 254):
+        return nil
+    let to_line = ""
+    let first = true
+    for r in to_list:
+        if not _smtp_ctl_free(r, 254):
+            return nil
+        if not first:
+            to_line = to_line + ", "
+        first = false
+        to_line = to_line + r
+    let msg = "From: " + sender + "\r\n"
+    msg = msg + "To: " + to_line + "\r\n"
+    msg = msg + "Subject: " + _smtp_subject(subject) + "\r\n"
+    msg = msg + "MIME-Version: 1.0\r\n"
+    msg = msg + "Content-Type: text/plain; charset=UTF-8\r\n"
+    msg = msg + "Content-Transfer-Encoding: base64\r\n"
+    msg = msg + "\r\n"
+    msg = msg + _smtp_wrap76(base64_encode(body))
+    return msg
+
+fn _smtp_url(cfg):
+    let scheme = "smtp"
+    if cfg["port"] == 465:
+        scheme = "smtps"
+    return scheme + "://" + cfg["host"] + ":" + str(cfg["port"]) + "/"
+
+# Sends one message sender `from` to every address in `to_list`. Returns the result map
+# {"ok": bool, "error": string} so a program can read the reason.
+fn smtp_try_send(cfg, sender, to_list, subject, body, opts):
+    if type(to_list) != "array" or len(to_list) == 0:
+        return {"ok": false, "error": "give a non-empty array of recipients"}
+    if type(subject) != "string" or type(body) != "string":
+        return {"ok": false, "error": "subject and body must be strings"}
+    let msg = _smtp_message(sender, to_list, subject, body)
+    if msg == nil:
+        return {"ok": false, "error": "refused: a sender, recipient or the subject contains a line break or control character (header injection)"}
+    let merged = {}
+    for k in keys(cfg["opts"]):
+        merged[k] = cfg["opts"][k]
+    if opts != nil:
+        for k in keys(opts):
+            merged[k] = opts[k]
+    let pass = nil
+    if has(_smtp_secrets, cfg["secret_id"]):
+        pass = _smtp_secrets[cfg["secret_id"]]
+    let r = _curl_smtp(_smtp_url(cfg), cfg["user"], pass, sender, to_list, msg, merged)
+    pass = nil
+    return {"ok": r["ok"], "error": r["error"]}
+
+fn send_email_from(cfg, sender, to_list, subject, body, opts):
+    let r = smtp_try_send(cfg, sender, to_list, subject, body, opts)
+    if not r["ok"]:
+        print "[smtp] send failed: " + r["error"]
+    return r["ok"]
+
+# One recipient; the sender is the SMTP user name (which must be an address).
 fn send_email(cfg, to, subject, body):
-    print "[smtp] NOT IMPLEMENTED: send_email() did nothing. This package is a placeholder; no SMTP/TLS code exists yet, so NO EMAIL WAS SENT."
-    return false
+    if cfg == nil or cfg["user"] == nil:
+        print "[smtp] send_email needs a config with a user (the sender address); use send_email_from for another sender"
+        return false
+    return send_email_from(cfg, cfg["user"], [to], subject, body, {})

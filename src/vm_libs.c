@@ -44,7 +44,17 @@ void vm_register_builtins(VM *vm) {
     vm_global_set_native(vm, "remove_file", fn_remove_file);
     vm_global_set_native(vm, "write_file_atomic", fn_write_file_atomic);
     vm_global_set_native(vm, "path_real", fn_path_real);
+    vm_global_set_native(vm, "file_lock", fn_file_lock);
+    vm_global_set_native(vm, "base64_encode", fn_base64_encode);
+    vm_global_set_native(vm, "file_unlock", fn_file_unlock);
     vm_global_set_native(vm, "file_mode", fn_file_mode);
+    vm_global_set_native(vm, "_sin", fn_sin_native);
+    vm_global_set_native(vm, "_cos", fn_cos_native);
+    vm_global_set_native(vm, "_tan", fn_tan_native);
+    vm_global_set_native(vm, "_asin", fn_asin_native);
+    vm_global_set_native(vm, "_acos", fn_acos_native);
+    vm_global_set_native(vm, "_atan", fn_atan_native);
+    vm_global_set_native(vm, "_atan2", fn_atan2_native);
 }
 
 void json_register_all_vm(VM *vm) {
@@ -72,6 +82,9 @@ void requests_register_all_vm(VM *vm) {
     vm_global_set_native(vm, "http_configure", fn_http_configure);
     vm_global_set_native(vm, "url_encode",     fn_url_encode);
     vm_global_set_native(vm, "url_decode",     fn_url_decode);
+    vm_global_set_native(vm, "_curl_ftp",      fn_curl_ftp);
+    vm_global_set_native(vm, "_curl_smtp",     fn_curl_smtp);
+    vm_global_set_native(vm, "_ssh_exec",      fn_ssh_exec);
 }
 
 void webi_register_all_vm(VM *vm) {

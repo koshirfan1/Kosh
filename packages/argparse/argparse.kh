@@ -44,33 +44,85 @@ fn add_flag(parser, flag, help):
     parser["flags"] = push(parser["flags"], key)
     return parser
 
+# v1.1.0 parsing rules (the old parser silently misparsed all of these):
+#   --key value   --key=value        long options (also -k value)
+#   --flag                           a flag added with add_flag
+#   --                               everything after it is positional
+#   -5, -0.5                         a negative number is a value, not an option
+#   an option that needs a value never swallows the next option ("--port --verbose" is an error)
+#   unknown options are reported, not stored as if they were real
+# The result map has the parsed options plus:
+#   "_args"    array of positional arguments
+#   "_errors"  array of problems (unknown option, missing value, flag given a value); [] when clean
+# A warning line is still printed for each problem, as before.
+fn _looks_negative_number(a):
+    if len(a) < 2 or substring(a, 0, 1) != "-":
+        return false
+    let seen_digit = false
+    let i = 1
+    while i < len(a):
+        let c = substring(a, i, 1)
+        if contains("0123456789", c):
+            seen_digit = true
+        elif c != ".":
+            return false
+        i = i + 1
+    return seen_digit
+
+fn _is_option_token(a):
+    return _is_flag(a) and not _looks_negative_number(a)
+
 fn parse_args(parser, args_list):
     let result = {}
     let ks = keys(parser["defaults"])
     for k in ks:
         result[k] = parser["defaults"][k]
-
     result["help"] = false
-
+    result["_args"] = []
+    result["_errors"] = []
+    let only_positional = false
     let i = 0
     while i < len(args_list):
-        let arg = args_list[i]
-
-        if arg == "--help" or arg == "-h":
+        let arg = str(args_list[i])
+        if only_positional:
+            result["_args"] = push(result["_args"], arg)
+        elif arg == "--":
+            only_positional = true
+        elif arg == "--help" or arg == "-h":
             result["help"] = true
-        elif _is_flag(arg):
+        elif _is_option_token(arg):
             let key = _strip_flag(arg)
-
-            if _is_in_list(parser["flags"], key):
-                result[key] = true
-            else:
-                if i + 1 < len(args_list):
-                    result[key] = args_list[i+1]
-                    i = i + 1
+            let inline = nil
+            let eq = -1
+            let q = 0
+            while q < len(key):
+                if substring(key, q, 1) == "=":
+                    eq = q
+                    break
+                q = q + 1
+            if eq >= 0:
+                inline = substring(key, eq + 1, len(key) - eq - 1)
+                key = substring(key, 0, eq)
+            if not has(parser["defaults"], key) or len(key) == 0:
+                result["_errors"] = push(result["_errors"], "unknown option " + arg)
+                print "Warning: unknown option " + arg
+            elif _is_in_list(parser["flags"], key):
+                if inline != nil:
+                    result["_errors"] = push(result["_errors"], "flag --" + key + " takes no value")
+                    print "Warning: flag --" + key + " takes no value."
                 else:
-                    print "Warning: flag " + arg + " expects a value."
+                    result[key] = true
+            elif inline != nil:
+                result[key] = inline
+            elif i + 1 < len(args_list) and not _is_option_token(str(args_list[i + 1])) and str(args_list[i + 1]) != "--":
+                result[key] = str(args_list[i + 1])
+                i = i + 1
+            else:
+                result["_errors"] = push(result["_errors"], "option " + arg + " expects a value")
+                print "Warning: flag " + arg + " expects a value."
+        else:
+            result["_args"] = push(result["_args"], arg)
         i = i + 1
-
     return result
 
 fn arg_help(parser):
