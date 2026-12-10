@@ -1,9 +1,7 @@
 {
   "name": "webi_socket",
-  "version": "1.0.1",
-  "description": "EXPERIMENTAL (not implemented): WebSocket placeholder for Webi. ws_route() is a plain GET route; ws_send/ws_broadcast return false.",
-  "status": "experimental",
-  "status_note": "No WebSocket upgrade or framing code exists yet.",
+  "version": "2.0.0",
+  "description": "WebSocket server for webi (RFC 6455): strict handshake, Origin check, validated frames, message/backlog limits, contained handler errors. Plain ws:// (use a TLS proxy for wss://).",
   "author": "koshirfan1",
   "developer": "Irfan Khan",
   "main": "webi_socket.kh",

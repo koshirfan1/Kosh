@@ -47,6 +47,21 @@ else
     EXT      =
 endif
 
+# TLS for the MQTT / WebSocket / gRPC clients (OpenSSL). Optional: if OpenSSL is not installed the build
+# still works and every TLS connection is refused with a clear message (never a silent plain-text
+# fallback). Force it off with `make TLS=0`; on Windows/MSYS2 install mingw-w64-x86_64-openssl.
+TLS ?= auto
+ifneq ($(TLS),0)
+    ifneq ($(shell pkg-config --exists openssl 2>/dev/null && echo yes),)
+        CFLAGS  += -DKOSH_TLS $(shell pkg-config --cflags openssl)
+        ifeq ($(OS),Windows_NT)
+            LDFLAGS += $(shell pkg-config --static --libs openssl) -lcrypt32
+        else
+            LDFLAGS += $(shell pkg-config --libs openssl)
+        endif
+    endif
+endif
+
 # All Source Files for the unified High-Performance Kosh
 SRCS = \
     src/lexer.c         \
@@ -62,6 +77,9 @@ SRCS = \
     src/json_lib.c      \
     src/datetime_lib.c  \
     src/requests_lib.c  \
+    src/net_lib.c       \
+    src/mqtt_lib.c      \
+    src/webi_ws.c       \
     src/webi_lib.c      \
     src/sqlite_lib.c    \
     src/vision_lib.c    \

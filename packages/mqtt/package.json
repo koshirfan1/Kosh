@@ -1,9 +1,7 @@
 {
   "name": "mqtt",
-  "version": "1.0.1",
-  "description": "EXPERIMENTAL (not implemented): MQTT client placeholder. Publish/subscribe report failure; nothing is sent.",
-  "status": "experimental",
-  "status_note": "No MQTT code exists yet; publish and subscribe return false.",
+  "version": "2.0.0",
+  "description": "MQTT 3.1.1 client (QoS 0/1) on Kosh TLS: TLS by default, certificates + host name verified, validated packets, deadlines everywhere.",
   "author": "koshirfan1",
   "developer": "Irfan Khan",
   "main": "mqtt.kh",

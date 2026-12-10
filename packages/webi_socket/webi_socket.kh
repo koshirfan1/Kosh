@@ -1,33 +1,184 @@
-# Kosh Webi Socket
+# Kosh webi_socket package v2.0.0  -  WebSocket SERVER for webi (RFC 6455)
 # Usage: import "webi_socket"
+#
+#   fn on_chat(event):
+#       if event["type"] == "open":
+#           ws_send(event["id"], "welcome")
+#       elif event["type"] == "message":
+#           ws_broadcast_others(event["id"], event["data"])      # to everyone else on this route
+#       elif event["type"] == "close":
+#           print "left: " + str(event["id"])
+#
+#   let app = webi_app()
+#   app = ws_route(app, "/chat", on_chat)
+#   webi_run(app, 8080)
+#
+# Events (a map passed to your handler): "type" = "open" | "message" | "close", "id" (the connection number,
+# never reused), "path" (the route), "ip"; message: "data" (the text), "binary" (false for text), "hex" (the bytes,
+# always), "len"; close: "code", "reason", "clean" (true if the peer closed properly).
+#
+# A REAL RFC 6455 server implemented in C inside webi's own server loop:
+#   - the handshake is checked strictly (GET, Upgrade: websocket, Connection: Upgrade, Sec-WebSocket-Version 13,
+#     a valid 16-byte Sec-WebSocket-Key; repeated headers are refused) and answered with the correct
+#     Sec-WebSocket-Accept; version mismatch gets 426;
+#   - ORIGIN CHECK against cross-site WebSocket hijacking: a browser always sends Origin, and by default only the
+#     same origin (the Host the page came from) is accepted. Other origins need ws_route_opts(... {"origins": [...]}).
+#     Requests without an Origin header (non-browser clients) are accepted unless {"require_origin": true}.
+#   - {"authorize": fn(req)} runs BEFORE the upgrade (check a token, cookie, ...); return true to allow, anything
+#     else gives 403. (Browsers cannot set custom headers on a WebSocket, so use a query parameter or a cookie:
+#     req["query"]["token"], req["headers"].)
+#   - every frame is validated: client frames must be masked, reserved bits / unknown opcodes / oversized or
+#     fragmented control frames close the connection (1002), a message over max_message_bytes (1 MB) closes it with
+#     1009 WITHOUT being buffered, text must be valid UTF-8 (1007), fragmented messages are reassembled, pings are
+#     answered, the close handshake follows the RFC;
+#   - limits (ws_configure): 256 connections (503 beyond), 1 MB messages, a slow client whose unsent backlog exceeds
+#     4 MB is disconnected instead of making the server grow, idle connections are pinged every 30 s and dropped
+#     if the ping stays unanswered for 90 s;
+#   - a runtime error inside your handler is contained: that connection is closed (1011), the server keeps running.
+#
+# Limits and honest notes:
+#   - plain ws:// only. For wss:// put a TLS-terminating proxy (nginx, Caddy, ...) in front, forwarding the Upgrade.
+#   - single-threaded, like webi: a handler that blocks for a second delays every other connection and request.
+#   - needs the normal (VM) kosh; no compression (permessage-deflate), no subprotocol negotiation.
+#   - Kosh text strings are cut at a NUL byte: read m["hex"] for binary data or text containing NUL.
+#   - the server side on Windows is compile-checked only (not run).
 
 import "webi"
-#
-# ┌──────────────────────────────────────────────────────────────────────────┐
-# │  STATUS: EXPERIMENTAL — NOT IMPLEMENTED                                  │
-# │  No WebSocket upgrade, framing or connection code exists yet.            │
-# │  Every function below reports failure instead of pretending to work.     │
-# └──────────────────────────────────────────────────────────────────────────┘
-#
-# (Before version 1.0.1 these functions printed a line and returned success, so
-# a program would believe a message had reached a client when nothing had happened.)
-#
+
+let _ws_handlers = {}
 
 fn ws_is_implemented():
-    return false
+    return true
 
-# Registers an ordinary HTTP GET route. It does NOT perform a WebSocket
-# upgrade: a browser's `new WebSocket(...)` to this path will not work.
+# Called by the server for every event. Not for you to call.
+fn ws_dispatch(event):
+    if has(_ws_handlers, event["path"]):
+        _ws_handlers[event["path"]](event)
+    return nil
+
+fn _ws_header(headers, name):
+    let want = lower(name)
+    for k in keys(headers):
+        if lower(k) == want:
+            return headers[k]
+    return nil
+
+# "http://host:8080" -> "host:8080"
+fn _ws_origin_host(origin):
+    let o = origin
+    let i = 0
+    while i + 2 < len(o):
+        if substring(o, i, 3) == "://":
+            return lower(substring(o, i + 3, len(o) - i - 3))
+        i = i + 1
+    return lower(o)
+
 fn ws_route(app, path, handler):
-    print "[ws] WARNING: ws_route('" + path + "') registered a plain HTTP GET route only; WebSocket upgrades are not implemented."
-    return route(app, "GET", path, handler)
+    return ws_route_opts(app, path, handler, {})
 
-# Always returns false: nothing is sent.
-fn ws_send(ws_id, message):
-    print "[ws] NOT IMPLEMENTED: ws_send() did nothing. This package is a placeholder; WebSockets are not implemented, so nothing was sent."
-    return false
+# opts: "origins" (array of allowed origins such as "https://app.example.com"), "require_origin" (bool),
+#       "authorize" (function(req) -> true to allow)
+fn ws_route_opts(app, path, handler, opts):
+    if opts == nil:
+        opts = {}
+    _ws_handlers[path] = handler
 
-# Always returns false: nothing is broadcast.
+    fn _ws_http(req):
+        let headers = req["headers"]
+        let upg = _ws_header(headers, "Upgrade")
+        if upg == nil or lower(upg) != "websocket":
+            let r = res_status(426, "Upgrade Required: this URL speaks WebSocket")
+            r["headers"]["Upgrade"] = "websocket"
+            return r
+        let origin = _ws_header(headers, "Origin")
+        if origin == nil:
+            if has(opts, "require_origin") and opts["require_origin"]:
+                return res_status(403, "Forbidden: an Origin header is required")
+        else:
+            let allowed = false
+            if has(opts, "origins"):
+                for o in opts["origins"]:
+                    if lower(o) == lower(origin):
+                        allowed = true
+            let host = _ws_header(headers, "Host")
+            if host != nil and _ws_origin_host(origin) == lower(host):
+                allowed = true
+            if not allowed:
+                return res_status(403, "Forbidden: origin not allowed")
+        if has(opts, "authorize"):
+            if opts["authorize"](req) != true:
+                return res_status(403, "Forbidden")
+        let res = res_status(101, "")
+        res["ws_upgrade"] = path
+        return res
+
+    return route(app, "GET", path, _ws_http)
+
+# ---- sending -------------------------------------------------------------------------------------
+# text must be valid UTF-8 (anything else is refused: false)
+fn ws_send(id, message):
+    if type(message) != "string":
+        message = str(message)
+    return _ws_send(id, message, nil)
+
+# binary frame; the bytes are given as hex ("00ff41")
+fn ws_send_binary(id, hex):
+    return _ws_send(id, "", hex)
+
+# to every open connection (every route); returns how many it was sent to
 fn ws_broadcast(message):
-    print "[ws] NOT IMPLEMENTED: ws_broadcast() did nothing. This package is a placeholder; WebSockets are not implemented, so nothing was sent."
-    return false
+    if type(message) != "string":
+        message = str(message)
+    return _ws_broadcast(nil, message, 0)
+
+# only connections of one route
+fn ws_broadcast_route(path, message):
+    if type(message) != "string":
+        message = str(message)
+    return _ws_broadcast(path, message, 0)
+
+# everyone on the sender's route except the sender
+fn ws_broadcast_others(id, message):
+    let peer = _ws_peer(id)
+    if peer == nil:
+        return 0
+    if type(message) != "string":
+        message = str(message)
+    return _ws_broadcast(peer["path"], message, id)
+
+# close with a status code (1000 normal, 1001 going away, 1008 policy, 3000-4999 yours)
+fn ws_close(id, code, reason):
+    return _ws_close(id, code, reason)
+
+fn ws_close_normal(id):
+    return _ws_close(id, 1000, "")
+
+fn ws_count():
+    return _ws_count()
+
+# {"ip": ..., "path": ...} or nil
+fn ws_peer(id):
+    return _ws_peer(id)
+
+# opts: "max_connections" (default 256, at most 1024), "max_message_bytes" (1048576), "ping_s" (30), "idle_s" (90),
+#       "max_outbuf_bytes" (4194304). Omitted keys keep their value. Returns true, or false if a value is invalid.
+fn ws_configure(opts):
+    let mc = 0
+    let mm = 0
+    let pi = 0
+    let idl = 0
+    let ob = 0
+    if has(opts, "max_connections"):
+        mc = opts["max_connections"]
+    if has(opts, "max_message_bytes"):
+        mm = opts["max_message_bytes"]
+    if has(opts, "ping_s"):
+        pi = opts["ping_s"]
+    if has(opts, "idle_s"):
+        idl = opts["idle_s"]
+    if has(opts, "max_outbuf_bytes"):
+        ob = opts["max_outbuf_bytes"]
+    return _ws_configure(mc, mm, pi, idl, ob)
+
+fn ws_settings():
+    return _ws_native_info()

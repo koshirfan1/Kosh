@@ -54,6 +54,7 @@ typedef int wb_sock_t;
 #include "kosh_stdlib.h"
 #include "vm.h"
 #include "json_lib.h"
+#include "webi_ws.h"
 
 #ifndef S_ISREG
 #define S_ISREG(m) (((m) & S_IFMT) == S_IFREG)
@@ -928,8 +929,14 @@ void fn_http_serve(Value *result, Interpreter *interp, int argc, Value *args) {
     printf("[webi] Listening on port %d (%s)\n", port, addr.sin_addr.s_addr == htonl(INADDR_ANY) ? "all interfaces" : "bound address only");
     fflush(stdout);
 
+    /* WebSockets (packages/webi_socket) need the VM: ws_dispatch() is a Kosh function */
+    ws_set_vm((interp && !g_webi_env) ? (void *)interp : NULL);
+
     // Accept loop
     while (1) {
+        /* While WebSockets are open, serve them together with the listening socket. With none open this
+         * is skipped and the loop is exactly the plain blocking accept it always was. */
+        if (ws_count() > 0 && !ws_wait(server_fd, 1000)) continue;
         struct sockaddr_in client_addr;
         socklen_t client_len = sizeof(client_addr);
         int client_fd = accept(server_fd, (struct sockaddr *)&client_addr, &client_len);
@@ -987,6 +994,17 @@ void fn_http_serve(Value *result, Interpreter *interp, int argc, Value *args) {
             map_set(&res_map, "body",         value_string("[webi] env not set"));
             map_set(&res_map, "content_type", value_string("text/plain"));
             map_set(&res_map, "headers",      value_map_empty());
+        }
+        /* A ws_route() handler answers with "ws_upgrade": the HTTP exchange becomes a WebSocket */
+        {
+            Value *up = map_get(&res_map, "ws_upgrade");
+            if (up && up->type == VAL_STRING) {
+                int adopted = ws_adopt(client_fd, headers_str, path, client_ip, up->as.string);
+                free(raw); free(headers_str); free(body_str);
+                value_free(res_map);
+                if (!adopted) close(client_fd);
+                continue;
+            }
         }
         size_t http_len = 0;
         char *http_response = wb_build_http_response(&res_map, &http_len);
@@ -1123,7 +1141,11 @@ void fn_http_serve(Value *result, Interpreter *interp, int argc, Value *args) {
     printf("[webi] Listening on port %d (%s)\n", port, addr.sin_addr.s_addr == htonl(INADDR_ANY) ? "all interfaces" : "bound address only");
     fflush(stdout);
 
+    ws_set_vm((interp && !g_webi_env) ? (void *)interp : NULL);   /* WebSockets: VM only */
+
     while (1) {
+        /* serve open WebSockets together with the listening socket (see the POSIX loop) */
+        if (ws_count() > 0 && !ws_wait(srv, 1000)) continue;
         struct sockaddr_in client_addr;
         int client_len = sizeof(client_addr);
         SOCKET cli = accept(srv, (struct sockaddr *)&client_addr, &client_len);
@@ -1172,6 +1194,18 @@ void fn_http_serve(Value *result, Interpreter *interp, int argc, Value *args) {
             map_set(&res_map, "headers",      value_map_empty());
         }
 
+        {
+            Value *up = map_get(&res_map, "ws_upgrade");
+            if (up && up->type == VAL_STRING) {
+                int adopted = ws_adopt(cli, headers_str ? headers_str : "", path, client_ip, up->as.string);
+                free(raw);
+                if (headers_str) free(headers_str);
+                if (body_str)    free(body_str);
+                value_free(res_map);
+                if (!adopted) closesocket(cli);
+                continue;
+            }
+        }
         size_t http_len = 0;
         char *http_response = wb_build_http_response(&res_map, &http_len);
         wb_send_all(cli, http_response, http_len);

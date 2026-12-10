@@ -1,36 +1,227 @@
-# Kosh MQTT Client
+# Kosh MQTT package v2.0.0
 # Usage: import "mqtt"
 #
-# ┌──────────────────────────────────────────────────────────────────────────┐
-# │  STATUS: EXPERIMENTAL — NOT IMPLEMENTED                                  │
-# │  No MQTT protocol code exists yet.                                       │
-# │  Every function below reports failure instead of pretending to work.     │
-# └──────────────────────────────────────────────────────────────────────────┘
+#   let c = mqtt_client_opts("broker.example.com", 8883, {"username": "ann", "password": "secret"})
+#   mqtt_connect(c)                                   # -> true / false (mqtt_last_error(c) says why)
+#   mqtt_subscribe(c, "sensors/+/temp")               # QoS 1
+#   mqtt_publish(c, "sensors/kitchen/temp", "21.5")   # QoS 0 by default
+#   let m = mqtt_receive(c, 5000)                     # a message map, or nil after 5 s of silence
+#   print m["topic"] + " = " + m["payload"]
+#   mqtt_disconnect(c)
 #
-# (Before version 1.0.1 these functions printed a line and returned success, so
-# a program would believe a message had been published or subscribed when nothing had happened.)
+# A REAL MQTT 3.1.1 client (QoS 0 and 1) written in C on Kosh's own TCP/TLS layer (OpenSSL).
 #
+# Security defaults:
+#   - TLS is the default. A plain-text connection is REFUSED unless you pass {"tls": false, "allow_plaintext": true}:
+#     plain MQTT sends topics, payloads and the password unencrypted.
+#   - The server certificate is always verified: certificate chain, expiry, AND that it matches the host name
+#     (or IP) you dialled. A private CA: {"ca_cert": "path/ca.pem"} (used INSTEAD of the system trust store).
+#     There is no switch to turn verification off. TLS 1.2 or newer only.
+#   - The password is not stored in the client map (printing it shows "****") and goes only inside the
+#     CONNECT packet, which is wiped after sending.
+#   - Every packet from the broker is validated; packets larger than max_packet (1 MB) end the connection;
+#     publish topics may not contain wildcards; a broker that sends QoS 2 is cut off.
+#   - Every wait has a deadline (connect 10 s, handshake/acks 15 s: connect_s, timeout_s); keep-alive pings are
+#     sent while you call mqtt_receive, and a broker that stops answering is detected.
+#
+# Plain text needs BOTH {"tls": false, "allow_plaintext": true} (a deliberate double opt-in).
+#
+# Options (mqtt_client_opts): "tls" (default true), "allow_plaintext", "ca_cert", "username", "password",
+#   "client_id", "keepalive_s" (60), "clean_session" (true), "connect_s", "timeout_s", "max_packet".
+#
+# Binary payloads: pass {"hex": "00ff41"} to mqtt_publish_opts, and read m["payload_hex"] (m["payload"] is the same
+# bytes as text, cut at the first NUL byte, a Kosh string limit).
+#
+# Limits: QoS 0/1 only (no QoS 2 exactly-once), no last-will, no MQTT 5, no automatic reconnect or
+# retransmission (a failed publish returns false, reconnect yourself), keep-alive pings are only sent while your
+# program is inside mqtt_receive / publish / subscribe, up to 16 connections, 256 queued incoming messages
+# (extra ones are dropped and counted in m["dropped"]).
+
+let _mqtt_secrets = {}
+let _mqtt_state = {}
 
 fn mqtt_is_implemented():
-    return false
+    return true
 
-fn _mqtt_not_implemented(what):
-    print "[mqtt] NOT IMPLEMENTED: " + what + " did nothing. This package is a placeholder; no MQTT code exists yet, so nothing was sent."
-    return false
+# {"tls": true/false, "tls_version": "OpenSSL 3..."}: does this Kosh build have TLS?
+fn mqtt_tls_info():
+    return _mqtt_info()
+
+fn _mqtt_ok_text(s, maxlen):
+    if type(s) != "string" or len(s) > maxlen:
+        return false
+    let i = 0
+    while i < len(s):
+        let c = substring(s, i, 1)
+        if c == "\n" or c == "\r" or c == "\t" or c == "\x00" or c == "\x1b" or c == "\x7f":
+            return false
+        i = i + 1
+    return true
+
+# mqtt_client_opts(host, port, opts) -> client, or nil if invalid
+fn mqtt_client_opts(host, port, opts):
+    if type(host) != "string" or len(host) < 1 or len(host) > 253 or not _mqtt_ok_text(host, 253) or contains(host, "/") or contains(host, " ") or contains(host, "@"):
+        print "[mqtt] invalid host name"
+        return nil
+    if type(port) != "number" or port != floor(port) or port < 1 or port > 65535:
+        print "[mqtt] port must be a whole number from 1 to 65535"
+        return nil
+    if opts == nil:
+        opts = {}
+    let password = nil
+    if has(opts, "password"):
+        password = opts["password"]
+        if type(password) != "string" or not _mqtt_ok_text(password, 1000):
+            print "[mqtt] invalid password"
+            return nil
+    let safe = {}
+    for k in keys(opts):
+        if k != "password":
+            safe[k] = opts[k]
+    let key = secure_token(12)
+    _mqtt_secrets[key] = password
+    _mqtt_state[key] = {"handle": nil, "error": ""}
+    return {"host": host, "port": port, "opts": safe, "key": key, "password": "****", "implemented": true}
 
 fn mqtt_client(host, port):
-    return {
-        "host": host,
-        "port": port,
-        "subs": [],
-        "implemented": false
-    }
+    return mqtt_client_opts(host, port, {})
 
-# Always returns false: nothing is published.
+fn mqtt_last_error(client):
+    if client == nil or not has(_mqtt_state, client["key"]):
+        return "no client"
+    return _mqtt_state[client["key"]]["error"]
+
+fn _mqtt_fail(client, msg):
+    _mqtt_state[client["key"]]["error"] = msg
+    return false
+
+fn mqtt_is_connected(client):
+    if client == nil or not has(_mqtt_state, client["key"]):
+        return false
+    return _mqtt_state[client["key"]]["handle"] != nil
+
+# opens the connection; true on success. Called for you by publish/subscribe/receive if needed.
+fn mqtt_connect(client):
+    if client == nil:
+        return false
+    if mqtt_is_connected(client):
+        return true
+    let pass = nil
+    if has(_mqtt_secrets, client["key"]):
+        pass = _mqtt_secrets[client["key"]]
+    let r = _mqtt_connect(client["host"], client["port"], client["opts"], pass)
+    pass = nil
+    if not r["ok"]:
+        let why = r["error"]
+        if contains(why, "TLS handshake failed") and (not has(client["opts"], "tls") or client["opts"]["tls"]):
+            why = why + " (if this broker is plain text, you must say so twice: {\"tls\": false, \"allow_plaintext\": true})"
+        return _mqtt_fail(client, why)
+    _mqtt_state[client["key"]]["handle"] = r["handle"]
+    _mqtt_state[client["key"]]["error"] = ""
+    return true
+
+fn _mqtt_h(client):
+    if not mqtt_connect(client):
+        return nil
+    return _mqtt_state[client["key"]]["handle"]
+
+# after a failed call: a closed connection must not be reused
+fn _mqtt_check(client, r):
+    if r["ok"]:
+        return true
+    _mqtt_state[client["key"]]["error"] = r["error"]
+    if not _mqtt_alive(client):
+        _mqtt_state[client["key"]]["handle"] = nil
+    return false
+
+# is the native connection still open? (a protocol error closes it)
+fn _mqtt_alive(client):
+    let h = _mqtt_state[client["key"]]["handle"]
+    if h == nil:
+        return false
+    let r = _mqtt_receive(h, 0)
+    # an open connection answers {ok: true,...}; a dead one says "not an open MQTT connection"
+    if r["ok"]:
+        return true
+    return not contains(r["error"], "not an open MQTT connection")
+
+# message must be a string (text); QoS 0, not retained
 fn mqtt_publish(client, topic, message):
-    return _mqtt_not_implemented("mqtt_publish()")
+    return mqtt_publish_opts(client, topic, message, {})
 
-# Always returns false (NOT the client): the subscription does not exist, and
-# "client = mqtt_subscribe(client, topic)" must not look like it succeeded.
-fn mqtt_subscribe(client, topic):
-    return _mqtt_not_implemented("mqtt_subscribe()")
+# opts: "qos" (0/1), "retain" (bool), "hex" (binary payload as hex, replaces message), "timeout_ms"
+fn mqtt_publish_opts(client, topic, message, opts):
+    let h = _mqtt_h(client)
+    if h == nil:
+        print "[mqtt] publish failed: " + mqtt_last_error(client)
+        return false
+    if opts == nil:
+        opts = {}
+    let qos = 0
+    if has(opts, "qos"):
+        qos = opts["qos"]
+    let retain = false
+    if has(opts, "retain"):
+        retain = opts["retain"]
+    let hex = nil
+    if has(opts, "hex"):
+        hex = opts["hex"]
+    let tmo = 15000
+    if has(opts, "timeout_ms"):
+        tmo = opts["timeout_ms"]
+    if type(message) != "string":
+        message = str(message)
+    let r = _mqtt_publish(h, topic, message, hex, qos, retain, tmo)
+    if not _mqtt_check(client, r):
+        print "[mqtt] publish failed: " + r["error"]
+        return false
+    return true
+
+# QoS 1 subscription; wildcards: + (one level), # (the rest)
+fn mqtt_subscribe(client, topic_filter):
+    let h = _mqtt_h(client)
+    if h == nil:
+        print "[mqtt] subscribe failed: " + mqtt_last_error(client)
+        return false
+    let r = _mqtt_subscribe(h, topic_filter, 1, 15000)
+    if not _mqtt_check(client, r):
+        print "[mqtt] subscribe failed: " + r["error"]
+        return false
+    return true
+
+fn mqtt_unsubscribe(client, topic_filter):
+    let h = _mqtt_h(client)
+    if h == nil:
+        return false
+    let r = _mqtt_unsubscribe(h, topic_filter, 15000)
+    return _mqtt_check(client, r)
+
+# Waits up to timeout_ms for a message. Returns the result map: {"ok": true, "got": true, "topic", "payload",
+# "payload_hex", "payload_len", "qos", "retain", "dup", "dropped"}, {"ok": true, "got": false} when nothing came,
+# or {"ok": false, "error": "..."} when the connection failed.
+fn mqtt_poll(client, timeout_ms):
+    let h = _mqtt_h(client)
+    if h == nil:
+        return {"ok": false, "got": false, "error": mqtt_last_error(client)}
+    let r = _mqtt_receive(h, timeout_ms)
+    if not r["ok"]:
+        _mqtt_state[client["key"]]["error"] = r["error"]
+        _mqtt_state[client["key"]]["handle"] = nil
+    return r
+
+# The next message map, or nil on timeout / failure (the reason is in mqtt_last_error).
+fn mqtt_receive(client, timeout_ms):
+    let r = mqtt_poll(client, timeout_ms)
+    if r["ok"] and r["got"]:
+        return r
+    return nil
+
+fn mqtt_disconnect(client):
+    if client == nil or not has(_mqtt_state, client["key"]):
+        return false
+    let h = _mqtt_state[client["key"]]["handle"]
+    if h == nil:
+        return true
+    _mqtt_disconnect(h)
+    _mqtt_state[client["key"]]["handle"] = nil
+    return true
