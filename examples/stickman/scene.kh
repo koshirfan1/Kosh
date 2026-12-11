@@ -1,0 +1,62 @@
+# scene.kh — background, props, shadow and captions (pure Kosh, drawn with the
+# vision_* natives). No alpha blending exists yet, so everything is flat colour.
+
+fn lerp(a, b, t):
+    return a + (b - a) * t
+
+fn scene_wrap(x, span):
+    return x - floor(x / span) * span
+
+fn scene_cloud(img, cx, cy, s):
+    vision_fill_circle(img, cx, cy, floor(34 * s), 255, 255, 255)
+    vision_fill_circle(img, cx + floor(38 * s), cy + floor(6 * s), floor(28 * s), 255, 255, 255)
+    vision_fill_circle(img, cx - floor(38 * s), cy + floor(8 * s), floor(26 * s), 255, 255, 255)
+    vision_fill_rect(img, cx - floor(38 * s), cy + floor(8 * s), floor(76 * s), floor(26 * s), 255, 255, 255)
+
+fn scene_background(img, w, h, ground_y, t, sc):
+    # sky: 48 flat bands from top colour to horizon colour
+    let bands = 48
+    let bh = ceil(ground_y / bands)
+    for i in range(bands):
+        let k = i / (bands - 1)
+        vision_fill_rect(img, 0, i * bh, w, bh + 1,
+            floor(lerp(84, 196, k)), floor(lerp(150, 226, k)), floor(lerp(228, 250, k)))
+    # sun
+    vision_fill_circle(img, floor(w * 0.82), floor(ground_y * 0.28), floor(70 * sc), 255, 236, 150)
+    vision_fill_circle(img, floor(w * 0.82), floor(ground_y * 0.28), floor(52 * sc), 255, 246, 190)
+    # drifting clouds
+    let span = w + 500
+    scene_cloud(img, floor(scene_wrap(220 + t * 14, span)) - 250, floor(ground_y * 0.22), 1.7 * sc / 1.3)
+    scene_cloud(img, floor(scene_wrap(900 + t * 9, span)) - 250, floor(ground_y * 0.38), 1.3 * sc / 1.3)
+    scene_cloud(img, floor(scene_wrap(1500 + t * 18, span)) - 250, floor(ground_y * 0.16), 1.1 * sc / 1.3)
+    # far hills
+    vision_fill_circle(img, floor(w * 0.18), ground_y + floor(120 * sc), floor(330 * sc), 120, 176, 120)
+    vision_fill_circle(img, floor(w * 0.62), ground_y + floor(180 * sc), floor(400 * sc), 104, 164, 108)
+    # ground
+    vision_fill_rect(img, 0, ground_y, w, h - ground_y, 96, 150, 84)
+    vision_fill_rect(img, 0, ground_y, w, floor(6 * sc), 58, 100, 56)
+
+# flat "ellipse" shadow built from a few bars; shrinks as the figure goes up
+fn scene_shadow(img, x, ground_y, lift, sc):
+    let k = 1 - min(0.7, lift / 400)
+    let rw = floor(70 * sc * k)
+    for i in range(5):
+        let ww = floor(rw * (1 - i * 0.17))
+        vision_fill_rect(img, floor(x) - ww, ground_y + floor(6 * sc) + i * floor(3 * sc),
+            ww * 2, floor(3 * sc) + 1, 70, 116, 66)
+
+fn scene_caption(img, w, h, text, scale):
+    let cw = (5 + 1) * scale
+    let tw = len(text) * cw
+    let pad = 3 * scale
+    let x = floor((w - tw) / 2)
+    let y = h - 7 * scale - 5 * pad
+    vision_fill_rect(img, x - 2 * pad, y - pad, tw + 4 * pad, 7 * scale + 2 * pad, 28, 30, 44)
+    vision_draw_text(img, x, y, text, 255, 255, 255, scale)
+
+fn scene_title(img, w, text, scale):
+    let cw = (5 + 1) * scale
+    let tw = len(text) * cw
+    let x = floor((w - tw) / 2)
+    vision_draw_text(img, x + scale, 40 + scale, text, 40, 60, 90, scale)
+    vision_draw_text(img, x, 40, text, 255, 255, 255, scale)

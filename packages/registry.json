@@ -417,7 +417,7 @@
     },
     {
       "name": "webi_socket",
-      "version": "1.0.1",
+      "version": "2.0.0",
       "developer": "Irfan Khan",
       "description": "EXPERIMENTAL (not implemented): WebSocket placeholder for Webi. ws_route() is a plain GET route; ws_send/ws_broadcast return false.",
       "author": "koshirfan1",
@@ -426,23 +426,19 @@
         "webi"
       ],
       "sha256": {
-        "webi_socket.kh": "a8e4a90a0647923358b7ef835588107d76a11c3a87751ccda1f7982547f3d795"
-      },
-      "status": "experimental",
-      "status_note": "No WebSocket upgrade or framing code exists yet."
+        "webi_socket.kh": "8b92b7e2dd3a3e890e6eedfeb73161fb4b679b070342e0be0480e3cc80683d71"
+      }
     },
     {
       "name": "mqtt",
-      "version": "1.0.1",
+      "version": "2.0.0",
       "developer": "Irfan Khan",
       "description": "EXPERIMENTAL (not implemented): MQTT client placeholder. Publish/subscribe report failure; nothing is sent.",
       "author": "koshirfan1",
       "url": "https://raw.githubusercontent.com/koshirfan1/Kosh/main/packages/mqtt/mqtt.kh",
       "sha256": {
-        "mqtt.kh": "6dfa0b1587301fe4b60dc3e1199d6051a9897704a03cd2d5411279e8f555c150"
-      },
-      "status": "experimental",
-      "status_note": "No MQTT code exists yet; publish and subscribe return false."
+        "mqtt.kh": "6f6596fca82fffd2ba70abe9d435bf0b19be24c6145a4e6512853d5e6b175c6e"
+      }
     },
     {
       "name": "ftp",

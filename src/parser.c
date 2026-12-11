@@ -181,6 +181,7 @@ static AstNode *term(Parser *parser);
 static AstNode *factor(Parser *parser);
 static AstNode *unary(Parser *parser);
 static AstNode *call(Parser *parser);
+static AstNode *power(Parser *parser);
 static AstNode *primary(Parser *parser);
 
 // ---------------------------------------------------------------------------
@@ -495,8 +496,99 @@ static AstNode *expression(Parser *parser) {
     return assignment(parser);
 }
 
+// Deep-copy a side-effect-free expression so `target op= value` can be
+// desugared to `target = target op value` without evaluating anything twice.
+// Returns NULL for shapes that could have side effects (calls etc.).
+static AstNode *clone_pure_expr(const AstNode *n) {
+    if (!n) return NULL;
+    switch (n->type) {
+        case AST_NUMBER:     return ast_new_number(n->data.number_value, n->line);
+        case AST_BOOL:       return ast_new_bool(n->data.bool_value, n->line);
+        case AST_NIL:        return ast_new_nil(n->line);
+        case AST_STRING:     return ast_new_string(n->data.string_value, n->line);
+        case AST_IDENTIFIER: return ast_new_identifier(n->data.name, n->line);
+        case AST_GROUPING: {
+            AstNode *c = clone_pure_expr(n->data.grouping);
+            return c ? ast_new_grouping(c, n->line) : NULL;
+        }
+        case AST_UNARY: {
+            AstNode *c = clone_pure_expr(n->data.unary.right);
+            return c ? ast_new_unary(n->data.unary.op, c, n->line) : NULL;
+        }
+        case AST_BINARY: {
+            AstNode *l = clone_pure_expr(n->data.binary.left);
+            AstNode *r = l ? clone_pure_expr(n->data.binary.right) : NULL;
+            if (!l || !r) { if (l) ast_free(l); return NULL; }
+            return ast_new_binary(l, n->data.binary.op, r, n->line);
+        }
+        case AST_INDEX: {
+            AstNode *o = clone_pure_expr(n->data.index_expr.object);
+            AstNode *i = o ? clone_pure_expr(n->data.index_expr.index) : NULL;
+            if (!o || !i) { if (o) ast_free(o); return NULL; }
+            return ast_new_index(o, i, n->line);
+        }
+        case AST_GET_ATTR: {
+            AstNode *o = clone_pure_expr(n->data.get_attr.object);
+            return o ? ast_new_get_attr(o, n->data.get_attr.attr_name, n->line) : NULL;
+        }
+        default: return NULL;
+    }
+}
+
+static int is_compound_assign(TokenKind t) {
+    return t == TOKEN_PLUS_EQUAL || t == TOKEN_MINUS_EQUAL || t == TOKEN_STAR_EQUAL ||
+           t == TOKEN_SLASH_EQUAL || t == TOKEN_PERCENT_EQUAL;
+}
+
+static AstOp compound_to_op(TokenKind t) {
+    switch (t) {
+        case TOKEN_PLUS_EQUAL:  return OP_PLUS;
+        case TOKEN_MINUS_EQUAL: return OP_MINUS;
+        case TOKEN_STAR_EQUAL:  return OP_STAR;
+        case TOKEN_SLASH_EQUAL: return OP_SLASH;
+        default:                return OP_PERCENT;
+    }
+}
+
 static AstNode *assignment(Parser *parser) {
     AstNode *left = logic_or(parser);
+
+    // Compound assignment: x += e, a[i] -= e, obj.f *= e ...
+    // Desugared to `target = target <op> (e)`; the target is cloned, so it
+    // must be side-effect free (variable, attribute or index chains).
+    if (is_compound_assign(parser->current.type)) {
+        TokenKind tk = parser->current.type;
+        int line = parser->current.line;
+        if (left->type != AST_IDENTIFIER && left->type != AST_INDEX && left->type != AST_GET_ATTR) {
+            error_at_current(parser, "Left-hand side of compound assignment must be a variable, index or attribute.");
+            return left;
+        }
+        AstNode *copy = clone_pure_expr(left);
+        if (!copy) {
+            error_at_current(parser, "Compound assignment target is too complex (use plain '=' instead).");
+            return left;
+        }
+        advance(parser);  // consume the operator
+        AstNode *rhs = assignment(parser);
+        AstNode *combined = ast_new_binary(copy, compound_to_op(tk), rhs, line);
+        if (left->type == AST_INDEX) {
+            AstNode *object = left->data.index_expr.object;
+            AstNode *index = left->data.index_expr.index;
+            free(left);
+            return ast_new_index_assign(object, index, combined, line);
+        }
+        if (left->type == AST_GET_ATTR) {
+            AstNode *object = left->data.get_attr.object;
+            const char *attr_name = left->data.get_attr.attr_name;
+            AstNode *result = ast_new_set_attr(object, attr_name, combined, line);
+            free((void *)attr_name);
+            free(left);
+            return result;
+        }
+        AstNode *assign = ast_new_assignment(left->data.name, combined, line);
+        ast_free(left);
+        return assign;
+    }
 
     if (match(parser, TOKEN_EQUAL)) {
         if (left->type == AST_INDEX) {
@@ -614,7 +706,23 @@ static AstNode *unary(Parser *parser) {
     if (match(parser, TOKEN_NOT)) {
         return ast_new_unary(OP_NOT, unary(parser), parser->previous.line);
     }
-    return call(parser);
+    return power(parser);
+}
+
+// a ** b  (right associative, binds tighter than unary minus on its left:
+// -2 ** 2 == -4, but the exponent may itself be unary: 2 ** -1).
+// Desugared to the pow(a, b) builtin.
+static AstNode *power(Parser *parser) {
+    AstNode *base = call(parser);
+    if (match(parser, TOKEN_STAR_STAR)) {
+        int line = parser->previous.line;
+        AstNode *exponent = unary(parser);
+        AstNodeList *args = NULL;
+        args = ast_list_append(args, base);
+        args = ast_list_append(args, exponent);
+        return ast_new_call("pow", args, line);
+    }
+    return base;
 }
 
 // ---------------------------------------------------------------------------

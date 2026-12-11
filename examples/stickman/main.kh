@@ -1,0 +1,69 @@
+# main.kh — Stickman Studio (Kosh edition), phase 1 demo.
+#
+#   kosh main.kh                 render the demo to out/demo.mp4
+#   kosh main.kh preview 3.5     write out/preview.png for t = 3.5 s
+#
+# Everything here — rig, motion, timeline, renderer — is plain Kosh code.
+# Native additions this needed: exec() (ffmpeg), make_dir/list_dir, +=, **.
+
+import "rig.kh"
+import "motion.kh"
+import "scene.kh"
+import "render.kh"
+import "video.kh"
+
+let FPS = 24
+let RW = 1920            # render size (supersampled)
+let RH = 1080
+let OUT_W = 1280         # final video size
+let OUT_H = 720
+let GROUND_Y = 880
+let SCALE = 1.6
+
+let timeline = timeline_build([
+    {"act": "idle", "dur": 0.8},
+    {"act": "walk", "to": 760, "caption": "Hi! I am a stickman drawn in Kosh"},
+    {"act": "wave", "dur": 2.2, "caption": "Hello, world!"},
+    {"act": "talk", "dur": 2.4, "caption": "No Python. No Pillow. Just Kosh."},
+    {"act": "run", "to": 1560, "caption": "Running..."},
+    {"act": "jump", "dur": 1.2, "dx": -150, "caption": "...and jumping!"},
+    {"act": "walk", "to": 980, "caption": "Walking back"},
+    {"act": "wave", "dur": 1.6, "caption": "Bye!"},
+    {"act": "idle", "dur": 0.8}
+], 200)
+
+make_dir("out")
+make_dir("out/frames")
+
+if len(argv) > 0 and argv[0] == "preview":
+    let pt = 3.0
+    if len(argv) > 1:
+        pt = num(argv[1])
+    let img = vision_new(RW, RH, 3)
+    render_frame(img, RW, RH, GROUND_Y, SCALE, timeline, pt, "KOSH STUDIO")
+    vision_save(img, "out/preview.png")
+    vision_free(img)
+    print "wrote out/preview.png (t = " + str(pt) + "s, total " + str(timeline["total"]) + "s)"
+    exit(0)
+
+let total = timeline["total"]
+let frames = floor(total * FPS)
+print "timeline: " + str(total) + " s -> " + str(frames) + " frames"
+video_clear_dir("out/frames")
+
+let t0 = clock()
+for fr in range(frames):
+    let img = vision_new(RW, RH, 3)
+    render_frame(img, RW, RH, GROUND_Y, SCALE, timeline, fr / FPS, "KOSH STUDIO")
+    vision_save(img, "out/frames/f" + pad5(fr) + ".png")
+    vision_free(img)
+    if fr % 24 == 0:
+        print "  frame " + str(fr) + " / " + str(frames)
+print "rendered frames (cpu " + str(clock() - t0) + " s)"
+
+let r = video_encode("out/frames", FPS, "out/demo.mp4", OUT_W, OUT_H)
+if r["ok"]:
+    video_clear_dir("out/frames")
+    print "done: out/demo.mp4 (" + str(file_size("out/demo.mp4")) + " bytes)"
+else:
+    print "ffmpeg failed: " + r["error"] + " " + r["stderr"]

@@ -94,7 +94,7 @@ Every package installs the same way, regardless of category: `kh install <name>`
 |---|---|---|
 | [`webi`](webi.md) | 1.4.0 | Lightweight web framework: routing, requests, responses, middleware, HTTP server |
 | `webi_auth` | 2.0.0 | Signed, expiring bearer tokens (HMAC-SHA256) and fail-closed auth middleware for the Webi framework |
-| `webi_socket` ⚠️ | 1.0.1 | EXPERIMENTAL (not implemented): WebSocket placeholder for Webi. ws_route() is a plain GET route; ws_send/ws_broadcast return false. |
+| `webi_socket` | 2.0.0 | EXPERIMENTAL (not implemented): WebSocket placeholder for Webi. ws_route() is a plain GET route; ws_send/ws_broadcast return false. |
 | `morgos` | 1.1.0 | Morgan-style HTTP request logger for webi: colored status, elapsed time, response size — as a swappable after-hook |
 
 ### HTTP, APIs & testing
@@ -140,7 +140,7 @@ Every package installs the same way, regardless of category: `kh install <name>`
 | `dns` | 1.1.0 | DNS lookups over DNS-over-HTTPS: validated names, URL-encoded queries, typed answers, https-only resolver |
 | `ftp` | 2.0.0 | FTP / FTPS / SFTP client (curl): TLS required by default, certificates verified, no secrets on the command line, atomic downloads. |
 | `grpc` ⚠️ | 1.0.1 | EXPERIMENTAL (not implemented): gRPC client placeholder. Every call returns status UNIMPLEMENTED; no call is made. |
-| `mqtt` ⚠️ | 1.0.1 | EXPERIMENTAL (not implemented): MQTT client placeholder. Publish/subscribe report failure; nothing is sent. |
+| `mqtt` | 2.0.0 | EXPERIMENTAL (not implemented): MQTT client placeholder. Publish/subscribe report failure; nothing is sent. |
 | `smtp` | 2.0.0 | SMTP client (curl): STARTTLS/TLS required by default, certificates verified, header injection refused, UTF-8 safe base64 body. |
 | `ssh_client` | 2.0.0 | SSH client (system OpenSSH): key authentication only, host keys always verified, no local shell, quoted arguments. |
 <!-- PACKAGES-TABLE:END -->

@@ -19,6 +19,7 @@ import "suites/stdlib_collections.kh"
 import "suites/classes.kh"
 import "suites/tensor.kh"
 import "suites/nn.kh"
+import "suites/language_ext.kh"
 
 # run_all aggregates every suite itself, so test_run must not exit on the first failure
 TEST_EXIT_ON_FAIL = false
@@ -40,6 +41,7 @@ all_passed = test_run(suite_tensor_native()) and all_passed
 all_passed = test_run(suite_tensor_autograd()) and all_passed
 all_passed = test_run(suite_tensor_broadcasting()) and all_passed
 all_passed = test_run(suite_nn()) and all_passed
+all_passed = test_run(suite_language_ext()) and all_passed
 
 print ""
 if all_passed:

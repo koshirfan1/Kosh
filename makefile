@@ -77,6 +77,7 @@ SRCS = \
     src/json_lib.c      \
     src/datetime_lib.c  \
     src/requests_lib.c  \
+    src/ext_lib.c       \
     src/net_lib.c       \
     src/mqtt_lib.c      \
     src/webi_ws.c       \

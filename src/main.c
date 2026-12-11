@@ -90,6 +90,7 @@ static void register_all_libraries(VM *vm) {
     json_register_all_vm(vm);
     datetime_register_all_vm(vm);
     requests_register_all_vm(vm);
+    ext_register_all_vm(vm);
     mqtt_register_all_vm(vm);
     ws_register_natives_vm(vm);
     webi_register_all_vm(vm);

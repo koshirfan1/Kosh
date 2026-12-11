@@ -1,0 +1,177 @@
+# motion.kh — poses, actions and the timeline (pure Kosh).
+# An action turns "local time inside a segment" into a pose. Consecutive
+# segments are blended, so there are no pops between actions.
+
+let MOTION_BLEND   = 0.28      # seconds of cross-fade between actions
+let MOTION_WALK_V  = 190       # px / second
+let MOTION_RUN_V   = 430
+
+fn ease(t):
+    if t < 0:
+        return 0
+    if t > 1:
+        return 1
+    return t * t * (3 - 2 * t)
+
+fn pose_lerp(a, b, t):
+    let out = {}
+    for k in keys(a):
+        out[k] = a[k] + (b[k] - a[k]) * t
+    return out
+
+# ── gait ────────────────────────────────────────────────────────────────
+# phi is derived from the DISTANCE travelled, so feet do not slide on the ground.
+fn motion_gait(phi, amp, knee, lean, arm_amp, elbow, bounce):
+    let p = rig_default_pose()
+    let s = _sin(phi)
+    let c = _cos(phi)
+    p["ll"] = amp * s
+    p["rl"] = -amp * s
+    p["lk"] = knee * max(0, c)
+    p["rk"] = knee * max(0, -c)
+    p["la"] = -arm_amp * s
+    p["ra"] = arm_amp * s
+    p["lae"] = elbow
+    p["rae"] = elbow
+    p["lean"] = lean
+    p["lift"] = bounce * abs(s)
+    return p
+
+fn motion_idle(lt):
+    let p = rig_default_pose()
+    let b = _sin(lt * 2.6)
+    p["la"] = 0.10 + 0.03 * b
+    p["ra"] = -0.10 - 0.03 * b
+    p["lean"] = 0.015 * b
+    p["head"] = 0.03 * _sin(lt * 1.3)
+    return p
+
+fn motion_wave(lt):
+    let p = rig_default_pose()
+    p["la"] = 2.55
+    p["lae"] = 0.35 + 0.55 * _sin(lt * 10)
+    p["ra"] = -0.10
+    p["lean"] = -0.03
+    p["head"] = 0.08
+    return p
+
+fn motion_talk(lt):
+    let p = rig_default_pose()
+    p["la"] = 1.15 + 0.30 * _sin(lt * 3.4)
+    p["lae"] = 0.9 + 0.35 * _sin(lt * 5.1)
+    p["ra"] = 0.25 + 0.20 * _sin(lt * 2.7 + 1.0)
+    p["rae"] = 0.5
+    p["head"] = 0.10 * _sin(lt * 2.0)
+    p["lean"] = 0.03
+    return p
+
+fn motion_jump(lt, dur):
+    let u = lt / dur
+    let p = rig_default_pose()
+    if u < 0.22:
+        let k = ease(u / 0.22)                    # crouch
+        p["ll"] = 0.55 * k
+        p["rl"] = 0.55 * k
+        p["lk"] = 1.1 * k
+        p["rk"] = 1.1 * k
+        p["la"] = -0.5 * k
+        p["ra"] = -0.5 * k
+        p["lean"] = 0.18 * k
+    elif u < 0.82:
+        let a = (u - 0.22) / 0.60                  # in the air
+        p["lift"] = 120 * 4 * a * (1 - a)
+        p["ll"] = 0.35
+        p["rl"] = -0.15
+        p["lk"] = 0.9
+        p["rk"] = 0.6
+        p["la"] = 2.5
+        p["ra"] = 2.3
+        p["lae"] = 0.2
+        p["rae"] = 0.2
+    else:
+        let k = 1 - ease((u - 0.82) / 0.18)        # land and recover
+        p["ll"] = 0.5 * k
+        p["rl"] = 0.5 * k
+        p["lk"] = 1.0 * k
+        p["rk"] = 1.0 * k
+        p["la"] = -0.3 * k
+        p["ra"] = -0.3 * k
+        p["lean"] = 0.15 * k
+    return p
+
+# Pose of segment `seg` after `lt` seconds. `dist` = distance walked so far.
+fn motion_pose(seg, lt):
+    let act = seg["act"]
+    if act == "walk":
+        let phi = 6.2831853 * (abs(seg["x1"] - seg["x0"]) * (lt / seg["dur"])) / 330
+        return motion_gait(phi, 0.52, 0.85, 0.07, 0.50, 0.35, 5)
+    if act == "run":
+        let phi = 6.2831853 * (abs(seg["x1"] - seg["x0"]) * (lt / seg["dur"])) / 470
+        return motion_gait(phi, 0.95, 1.5, 0.28, 0.95, 1.5, 16)
+    if act == "wave":
+        return motion_wave(lt)
+    if act == "talk":
+        return motion_talk(lt)
+    if act == "jump":
+        return motion_jump(lt, seg["dur"])
+    return motion_idle(lt)
+
+# ── timeline ────────────────────────────────────────────────────────────
+# segs: [ {"act": "walk", "to": 700}, {"act": "wave", "dur": 2}, ... ]
+fn timeline_build(segs, start_x):
+    let out = []
+    let t = 0.0
+    let x = start_x
+    let face = 1
+    for s in segs:
+        let seg = {}
+        for k in keys(s):
+            seg[k] = s[k]
+        seg["t0"] = t
+        seg["x0"] = x
+        if s["act"] == "walk" or s["act"] == "run":
+            let v = MOTION_WALK_V
+            if s["act"] == "run":
+                v = MOTION_RUN_V
+            let dist = abs(s["to"] - x)
+            if s["to"] < x:
+                face = -1
+            elif s["to"] > x:
+                face = 1
+            seg["dur"] = max(0.4, dist / v)
+            seg["x1"] = s["to"]
+        else:
+            seg["x1"] = x
+            if has(s, "dx"):
+                seg["x1"] = x + s["dx"]
+            if not has(s, "dur"):
+                seg["dur"] = 1.0
+        seg["face"] = face
+        t = t + seg["dur"]
+        seg["t1"] = t
+        x = seg["x1"]
+        out = push(out, seg)
+    return {"segs": out, "total": t}
+
+# State of the figure at time t: {"x", "face", "pose", "seg"}
+fn timeline_at(tl, t):
+    let segs = tl["segs"]
+    let idx = len(segs) - 1
+    for i in range(len(segs)):
+        if t < segs[i]["t1"]:
+            idx = i
+            break
+    let seg = segs[idx]
+    let lt = t - seg["t0"]
+    if lt > seg["dur"]:
+        lt = seg["dur"]
+    let u = lt / seg["dur"]
+    let x = seg["x0"] + (seg["x1"] - seg["x0"]) * u
+    if seg["act"] == "jump":
+        x = seg["x0"] + (seg["x1"] - seg["x0"]) * ease(u)
+    let pose = motion_pose(seg, lt)
+    if idx > 0 and lt < MOTION_BLEND:
+        let prev = segs[idx - 1]
+        let pp = motion_pose(prev, prev["dur"])
+        pose = pose_lerp(pp, pose, ease(lt / MOTION_BLEND))
+    return {"x": x, "face": seg["face"], "pose": pose, "seg": seg}

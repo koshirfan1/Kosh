@@ -1,0 +1,101 @@
+# tests/suites/language_ext.kh — compound assignment, **, UTF-8 helpers,
+# filesystem helpers, binary I/O and exec().
+import "test"
+
+class ExtCounter:
+    fn __init__(self):
+        self.n = 1
+    fn bump(self):
+        self.n += 4
+        self.n *= 2
+
+fn suite_language_ext():
+    let t = test_suite("Language extensions")
+
+    # ── compound assignment ───────────────────────────────────────────
+    let x = 5
+    x += 1
+    t = test_eq(t, "+=", x, 6)
+    x *= 3
+    t = test_eq(t, "*=", x, 18)
+    x -= 2
+    t = test_eq(t, "-=", x, 16)
+    x /= 4
+    t = test_eq(t, "/=", x, 4)
+    x %= 3
+    t = test_eq(t, "%=", x, 1)
+    let a = [1, 2, 3]
+    a[1] += 10
+    a[0 + 2] *= 5
+    t = test_eq(t, "index target", a[1], 12)
+    t = test_eq(t, "index target with expression", a[2], 15)
+    let m = {"hits": 0}
+    m["hits"] += 1
+    m["hits"] += 1
+    t = test_eq(t, "map target", m["hits"], 2)
+    let c = ExtCounter()
+    c.bump()
+    t = test_eq(t, "attribute target", c.n, 10)
+    let s = "ab"
+    s += "cd"
+    t = test_eq(t, "string +=", s, "abcd")
+
+    # ── power operator ────────────────────────────────────────────────
+    t = test_eq(t, "2 ** 3", 2 ** 3, 8)
+    t = test_eq(t, "right associative", 2 ** 3 ** 2, 512)
+    t = test_eq(t, "-2 ** 2 is -(2 ** 2)", -2 ** 2, -4)
+    t = test_eq(t, "negative exponent", 2 ** -1, 0.5)
+    t = test_eq(t, "fractional exponent", 9 ** 0.5, 3)
+
+    # ── UTF-8 ─────────────────────────────────────────────────────────
+    let u = "اردو é😀"
+    t = test_eq(t, "len still counts bytes", len("é"), 2)
+    t = test_eq(t, "utf8_len counts characters", utf8_len(u), 7)
+    t = test_eq(t, "utf8_substring", utf8_substring(u, 0, 4), "اردو")
+    t = test_eq(t, "utf8_substring to end", utf8_substring(u, 5), "é😀")
+    t = test_eq(t, "utf8_substring out of range", utf8_substring("abc", 10, 3), "")
+    t = test_eq(t, "chars", len(chars("aé😀")), 3)
+    t = test_eq(t, "ord ascii", ord("A"), 65)
+    t = test_eq(t, "ord 2 bytes", ord("é"), 233)
+    t = test_eq(t, "ord 4 bytes", ord("😀"), 128512)
+    t = test_eq(t, "chr round trip", chr(ord("ز")), "ز")
+    t = test_true(t, "utf8_valid", utf8_valid("héllo"))
+    t = test_eq(t, "utf8_len empty", utf8_len(""), 0)
+
+    # ── filesystem + binary ───────────────────────────────────────────
+    let dir = "tests/fixtures/_ext_tmp/a/b"
+    t = test_true(t, "make_dir creates parents", make_dir(dir))
+    t = test_true(t, "is_dir", is_dir(dir))
+    t = test_false(t, "is_dir on missing", is_dir("tests/fixtures/_nope"))
+    write_file(dir + "/z.txt", "zz")
+    write_file(dir + "/a.txt", "hello")
+    let names = list_dir(dir)
+    t = test_eq(t, "list_dir sorted: first", names[0], "a.txt")
+    t = test_eq(t, "list_dir count", len(names), 2)
+    t = test_eq(t, "file_size", file_size(dir + "/a.txt"), 5)
+    t = test_true(t, "copy_file", copy_file(dir + "/a.txt", dir + "/c.txt"))
+    t = test_eq(t, "copy preserved size", file_size(dir + "/c.txt"), 5)
+    t = test_true(t, "rename_file", rename_file(dir + "/c.txt", dir + "/d.txt"))
+    t = test_true(t, "renamed file exists", file_exists(dir + "/d.txt"))
+    t = test_eq(t, "list_dir missing dir is nil", list_dir("tests/fixtures/_nope"), nil)
+
+    let bin = dir + "/bin.dat"
+    t = test_true(t, "write_bytes", write_bytes(bin, [0, 1, 2, 255, 0, 128]))
+    let back = read_bytes(bin)
+    t = test_eq(t, "read_bytes length (NUL safe)", len(back), 6)
+    t = test_eq(t, "read_bytes value", back[3], 255)
+    t = test_eq(t, "read_bytes offset+count", read_bytes(bin, 3, 2)[0], 255)
+    t = test_true(t, "write_bytes append", write_bytes(bin, [7, 7], true))
+    t = test_eq(t, "size after append", file_size(bin), 8)
+
+    for name in list_dir(dir):
+        remove_file(dir + "/" + name)
+
+    # ── exec ──────────────────────────────────────────────────────────
+    let r = exec(["echo", "hello world"])
+    if r["ok"]:
+        t = test_eq(t, "exec stdout", r["stdout"], "hello world\n")
+        t = test_eq(t, "exec exit code", r["code"], 0)
+    let nf = exec(["definitely_not_a_program_xyz"])
+    t = test_false(t, "exec: missing program is not ok", nf["ok"])
+    return t

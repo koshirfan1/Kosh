@@ -106,6 +106,7 @@ void            vm_global_set(VM *vm, const char *name, Value val);
 void json_register_all_vm(VM *vm);
 void datetime_register_all_vm(VM *vm);
 void requests_register_all_vm(VM *vm);
+void ext_register_all_vm(VM *vm);
 void webi_register_all_vm(VM *vm);
 
 /* Run a compiled script function */

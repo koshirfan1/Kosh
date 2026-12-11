@@ -5,6 +5,7 @@
 #include "requests_lib.h"
 #include "webi_lib.h"
 #include "sqlite_lib.h"
+#include "ext_lib.h"
 
 void vm_register_builtins(VM *vm) {
     // Standard Library
@@ -85,6 +86,8 @@ void requests_register_all_vm(VM *vm) {
     vm_global_set_native(vm, "_curl_ftp",      fn_curl_ftp);
     vm_global_set_native(vm, "_curl_smtp",     fn_curl_smtp);
     vm_global_set_native(vm, "_ssh_exec",      fn_ssh_exec);
+    vm_global_set_native(vm, "exec",           fn_exec);
+    vm_global_set_native(vm, "http_download",  fn_http_download);
 }
 
 void webi_register_all_vm(VM *vm) {
@@ -108,4 +111,21 @@ void webi_register_all_vm(VM *vm) {
     vm_global_set_native(vm, "_webi_safe_static_path", fn_webi_safe_static_path);
     vm_global_set_native(vm, "_webi_resolve_path",     fn_webi_resolve_path);
     vm_global_set_native(vm, "_webi_script_dir",       fn_webi_script_dir);
+}
+
+void ext_register_all_vm(VM *vm) {
+    vm_global_set_native(vm, "utf8_len",       fn_utf8_len);
+    vm_global_set_native(vm, "utf8_substring", fn_utf8_substring);
+    vm_global_set_native(vm, "chars",          fn_chars);
+    vm_global_set_native(vm, "ord",            fn_ord);
+    vm_global_set_native(vm, "chr",            fn_chr);
+    vm_global_set_native(vm, "utf8_valid",     fn_utf8_valid);
+    vm_global_set_native(vm, "list_dir",       fn_list_dir);
+    vm_global_set_native(vm, "make_dir",       fn_make_dir);
+    vm_global_set_native(vm, "is_dir",         fn_is_dir);
+    vm_global_set_native(vm, "file_size",      fn_file_size);
+    vm_global_set_native(vm, "copy_file",      fn_copy_file);
+    vm_global_set_native(vm, "rename_file",    fn_rename_file);
+    vm_global_set_native(vm, "read_bytes",     fn_read_bytes);
+    vm_global_set_native(vm, "write_bytes",    fn_write_bytes);
 }

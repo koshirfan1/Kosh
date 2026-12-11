@@ -267,11 +267,13 @@ Token lexer_next_token(Lexer *lexer) {
         case ':': return make_token(lexer, TOKEN_COLON);
         case ',': return make_token(lexer, TOKEN_COMMA);
         case '.': return make_token(lexer, TOKEN_DOT);
-        case '+': return make_token(lexer, TOKEN_PLUS);
-        case '-': return make_token(lexer, TOKEN_MINUS);
-        case '*': return make_token(lexer, TOKEN_STAR);
-        case '/': return make_token(lexer, TOKEN_SLASH);
-        case '%': return make_token(lexer, TOKEN_PERCENT);
+        case '+': return make_token(lexer, match(lexer, '=') ? TOKEN_PLUS_EQUAL : TOKEN_PLUS);
+        case '-': return make_token(lexer, match(lexer, '=') ? TOKEN_MINUS_EQUAL : TOKEN_MINUS);
+        case '*':
+            if (match(lexer, '*')) return make_token(lexer, TOKEN_STAR_STAR);
+            return make_token(lexer, match(lexer, '=') ? TOKEN_STAR_EQUAL : TOKEN_STAR);
+        case '/': return make_token(lexer, match(lexer, '=') ? TOKEN_SLASH_EQUAL : TOKEN_SLASH);
+        case '%': return make_token(lexer, match(lexer, '=') ? TOKEN_PERCENT_EQUAL : TOKEN_PERCENT);
         case '=':
             return make_token(lexer, match(lexer, '=') ? TOKEN_EQUAL_EQUAL : TOKEN_EQUAL);
         case '!':
@@ -321,6 +323,12 @@ const char *token_type_name(TokenKind type) {
         case TOKEN_STAR: return "STAR";
         case TOKEN_SLASH: return "SLASH";
         case TOKEN_PERCENT: return "PERCENT";
+        case TOKEN_STAR_STAR: return "STAR_STAR";
+        case TOKEN_PLUS_EQUAL: return "PLUS_EQUAL";
+        case TOKEN_MINUS_EQUAL: return "MINUS_EQUAL";
+        case TOKEN_STAR_EQUAL: return "STAR_EQUAL";
+        case TOKEN_SLASH_EQUAL: return "SLASH_EQUAL";
+        case TOKEN_PERCENT_EQUAL: return "PERCENT_EQUAL";
         case TOKEN_EQUAL: return "EQUAL";
         case TOKEN_EQUAL_EQUAL: return "EQUAL_EQUAL";
         case TOKEN_BANG_EQUAL: return "BANG_EQUAL";

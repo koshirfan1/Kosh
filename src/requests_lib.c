@@ -456,6 +456,7 @@ static int kt_run(const kh_buf *cfg, int timeout_s, size_t max_out, kh_buf *out,
 // run `argv` (no shell) with `in` on its stdin; collects stdout (capped) and the first bytes of stderr.
 // Returns 1 if the program ran to completion (its exit status is in *code), 0 if it could not be started,
 // timed out (killed) or printed too much; err explains. `argv[0]` is looked up on PATH.
+static int kt_grace_s = 5;   // extra seconds on top of timeout_s (exec() sets 0 for an exact limit)
 static int kt_spawn(char *const argv[], const char *in, size_t inlen, int timeout_s, size_t max_out,
                     kh_buf *out, kh_buf *errb, int *code, char *err, size_t el);
 
@@ -609,7 +610,7 @@ static int kt_spawn(char *const argv[], const char *in, size_t inlen, int timeou
     }
     CloseHandle(in_w);
     int killed = 0, too_big = 0;
-    ULONGLONG t0 = GetTickCount64(), deadline = (ULONGLONG)(timeout_s + 5) * 1000ULL;
+    ULONGLONG t0 = GetTickCount64(), deadline = (ULONGLONG)(timeout_s + kt_grace_s) * 1000ULL;
     for (;;) {
         DWORD avail = 0, rd = 0; char tmp[8192]; int progressed = 0;
         if (PeekNamedPipe(out_r, NULL, 0, NULL, &avail, NULL) && avail > 0) {
@@ -875,7 +876,7 @@ static int kt_spawn(char *const argv[], const char *in, size_t inlen, int timeou
     int out_open = 1, err_open = 1, in_open = 1, killed = 0, too_big = 0;
     if (inlen == 0) { close(pin[1]); in_open = 0; }
     struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
-    long deadline_ms = ((long)timeout_s + 5) * 1000L;
+    long deadline_ms = ((long)timeout_s + kt_grace_s) * 1000L;
     while (out_open || err_open) {
         struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
         long elapsed = (long)((now.tv_sec - t0.tv_sec) * 1000L + (now.tv_nsec - t0.tv_nsec) / 1000000L);
@@ -1392,6 +1393,128 @@ void fn_ssh_exec(Value *result, Interpreter *interp, int argc, Value *args) {
     #undef SSH_FAIL
 }
 
+// ===========================================================================
+// exec(argv [, opts])  - run a program WITHOUT a shell
+//   argv  : array of strings; argv[0] is looked up on PATH ("ffmpeg", ["ffmpeg", "-i", ...])
+//   opts  : { timeout_s (default 600), max_bytes (default 16 MB of stdout), stdin }
+//   result: { ok, code, stdout, stderr, error }   (stderr keeps only its first 2 KB)
+// Every argument goes straight to execvp()/CreateProcess, so nothing is parsed by a shell and
+// file names with spaces or quotes are safe.
+// ===========================================================================
+void fn_exec(Value *result, Interpreter *interp, int argc, Value *args) {
+    (void)interp;
+    #define EXEC_FAIL(msg) do { Value r = value_map_empty(); map_set(&r, "ok", value_bool(0)); map_set(&r, "code", value_number(-1)); \
+        map_set(&r, "stdout", value_string("")); map_set(&r, "stderr", value_string("")); map_set(&r, "error", value_string(msg)); *result = r; return; } while (0)
+    if (argc < 1 || argc > 2 || args[0].type != VAL_ARRAY) EXEC_FAIL("exec(argv [, options]) needs an array of strings");
+    int n = AS_ARRAY_COUNT(args[0]);
+    if (n < 1 || n > 512) EXEC_FAIL("argv must hold between 1 and 512 strings");
+    char *av[514];
+    for (int i = 0; i < n; i++) {
+        Value it = AS_ARRAY_ITEMS(args[0])[i];
+        if (it.type != VAL_STRING) EXEC_FAIL("every element of argv must be a string");
+        av[i] = (char *)it.as.string;
+    }
+    av[n] = NULL;
+    if (av[0][0] == '\0') EXEC_FAIL("the program name is empty");
+    Value opts = argc == 2 ? args[1] : value_nil();
+    int timeout_s, max_bytes;
+    if (!kt_opt_int(opts, "timeout_s", 600, 1, 86400, &timeout_s) ||
+        !kt_opt_int(opts, "max_bytes", 16 * 1024 * 1024, 1, 1 << 30, &max_bytes)) EXEC_FAIL("bad option value");
+    const char *stdin_data = ""; size_t stdin_len = 0;
+    Value *sv = kt_opt(opts, "stdin");
+    if (sv && sv->type == VAL_STRING) { stdin_data = sv->as.string; stdin_len = strlen(stdin_data); }
+
+    kh_buf out = { NULL, 0, 0 }, errb = { NULL, 0, 0 };
+    char err[300] = ""; int code = -1;
+    kt_grace_s = 0;
+    int ran = kt_spawn(av, stdin_data, stdin_len, timeout_s, (size_t)max_bytes, &out, &errb, &code, err, sizeof err);
+    kt_grace_s = 5;
+    Value r = value_map_empty();
+    if (!ran) {
+        map_set(&r, "ok", value_bool(0)); map_set(&r, "code", value_number(-1));
+        map_set(&r, "stdout", value_string("")); map_set(&r, "stderr", value_string(""));
+        map_set(&r, "error", value_string(err));
+    } else {
+        kh_buf_add(&out, "", 1);
+        kh_buf_add(&errb, "", 1);
+        map_set(&r, "ok", value_bool(code == 0));
+        map_set(&r, "code", value_number(code));
+        map_set(&r, "stdout", value_string(out.p ? out.p : ""));
+        map_set(&r, "stderr", value_string(errb.p ? errb.p : ""));
+        map_set(&r, "error", value_string(""));
+    }
+    kh_buf_free(&out); kh_buf_free(&errb);
+    *result = r;
+    #undef EXEC_FAIL
+}
+
+// ===========================================================================
+// http_download(url, path [, opts])  - save the response body (binary safe) to a file
+//   opts: { method ("GET"), headers (map), body (string), timeout_s (120), max_bytes (256 MB) }
+//   result: { ok, status, bytes, path, error }
+// Written to path + ".part" first and renamed on success, so a failed download never leaves a
+// half file at `path`. Up to 5 redirects are followed (http/https only).
+// ===========================================================================
+void fn_http_download(Value *result, Interpreter *interp, int argc, Value *args) {
+    (void)interp;
+    #define DL_FAIL(msg) do { Value r = value_map_empty(); map_set(&r, "ok", value_bool(0)); map_set(&r, "status", value_number(0)); \
+        map_set(&r, "bytes", value_number(0)); map_set(&r, "path", value_string("")); map_set(&r, "error", value_string(msg)); *result = r; goto dl_done; } while (0)
+    kh_buf cfg = { NULL, 0, 0 }, out = { NULL, 0, 0 };
+    kh_hdrs hdrs = { NULL, 0 };
+    char err[300] = "", tmp[1100] = "";
+    *result = value_nil();
+    if (argc < 2 || argc > 3 || args[0].type != VAL_STRING || args[1].type != VAL_STRING) DL_FAIL("http_download(url, path [, options]) needs two strings");
+    const char *url = args[0].as.string, *path = args[1].as.string;
+    Value opts = argc == 3 ? args[2] : value_nil();
+    if (!kh_valid_url(url, err, sizeof err)) DL_FAIL(err);
+    if (!kt_clean(path, 1000) || path[0] == '\0') DL_FAIL("invalid output path");
+    int timeout_s, max_bytes;
+    if (!kt_opt_int(opts, "timeout_s", 120, 1, 3600, &timeout_s) ||
+        !kt_opt_int(opts, "max_bytes", 256 * 1024 * 1024, 1, 1 << 30, &max_bytes)) DL_FAIL("bad option value");
+    const char *method = "GET";
+    Value *mv = kt_opt(opts, "method");
+    if (mv && mv->type == VAL_STRING) method = mv->as.string;
+    if (!kh_valid_method(method)) DL_FAIL("invalid HTTP method");
+    const char *body = NULL;
+    Value *bv = kt_opt(opts, "body");
+    if (bv && bv->type == VAL_STRING) body = bv->as.string;
+    if (body && strlen(body) > KH_HTTP_INLINE_BODY) DL_FAIL("request body is larger than 64 KB (http_download)");
+    Value *hv = kt_opt(opts, "headers");
+    if (hv && !kh_hdrs_from_map(&hdrs, *hv, err, sizeof err)) DL_FAIL(err);
+    if (body && !kh_hdrs_has(&hdrs, "content-type") && !kh_hdrs_add(&hdrs, "Content-Type: application/json", err, sizeof err)) DL_FAIL(err);
+    snprintf(tmp, sizeof tmp, "%s.part", path);
+
+    int ok = kt_cfg_str(&cfg, "url", url) && kt_cfg_str(&cfg, "request", method);
+    if (body) ok = ok && kt_cfg_str(&cfg, "data-raw", body);
+    for (int i = 0; ok && i < hdrs.n; i++) ok = kt_cfg_str(&cfg, "header", hdrs.v[i]);
+    char num[96];
+    snprintf(num, sizeof num, "connect-timeout = %d\nmax-time = %d\nmax-filesize = %d\nmax-redirs = 5\n", g_http.connect_s, timeout_s, max_bytes);
+    ok = ok && kt_cfg_str(&cfg, "output", tmp) && kt_cfg_str(&cfg, "proto", "=http,https") && kt_cfg_str(&cfg, "proto-redir", "=http,https")
+            && kt_cfg_str(&cfg, "write-out", "%{http_code}") && kh_buf_str(&cfg, num)
+            && kh_buf_str(&cfg, "location\ntlsv1.2\nsilent\nshow-error\ngloboff\n");
+    if (!ok) DL_FAIL("out of memory");
+
+    int ran = kt_run(&cfg, timeout_s, 64, &out, err, sizeof err);
+    long status = 0;
+    if (out.p) { const char *d = out.p; while (*d >= '0' && *d <= '9' && status < 100000) { status = status * 10 + (*d - '0'); d++; } }
+    if (!ran) { remove(tmp); DL_FAIL(err[0] ? err : "download failed"); }
+    if (status < 200 || status >= 300) { remove(tmp); snprintf(err, sizeof err, "HTTP status %ld", status);
+        Value r = value_map_empty(); map_set(&r, "ok", value_bool(0)); map_set(&r, "status", value_number((double)status));
+        map_set(&r, "bytes", value_number(0)); map_set(&r, "path", value_string("")); map_set(&r, "error", value_string(err)); *result = r; goto dl_done; }
+    FILE *f = fopen(tmp, "rb");
+    long size = 0;
+    if (f) { fseek(f, 0, SEEK_END); size = ftell(f); fclose(f); } else DL_FAIL("the download produced no file");
+#ifdef _WIN32
+    remove(path);
+#endif
+    if (rename(tmp, path) != 0) { remove(tmp); DL_FAIL("could not move the finished download into place"); }
+    { Value r = value_map_empty(); map_set(&r, "ok", value_bool(1)); map_set(&r, "status", value_number((double)status));
+      map_set(&r, "bytes", value_number((double)size)); map_set(&r, "path", value_string(path)); map_set(&r, "error", value_string("")); *result = r; }
+dl_done:
+    kh_buf_free(&cfg); kh_buf_free(&out); kh_hdrs_free(&hdrs);
+    #undef DL_FAIL
+}
+
 void requests_register_all(Environment *env) {
     env_define(env, "http_get",       value_native("http_get",       fn_http_get));
     env_define(env, "http_post",      value_native("http_post",      fn_http_post));
@@ -1405,4 +1528,6 @@ void requests_register_all(Environment *env) {
     env_define(env, "_curl_ftp",      value_native("_curl_ftp",      fn_curl_ftp));
     env_define(env, "_curl_smtp",     value_native("_curl_smtp",     fn_curl_smtp));
     env_define(env, "_ssh_exec",      value_native("_ssh_exec",      fn_ssh_exec));
+    env_define(env, "exec",           value_native("exec",           fn_exec));
+    env_define(env, "http_download",  value_native("http_download",  fn_http_download));
 }

@@ -1,0 +1,61 @@
+# rig.kh — the stickman skeleton (forward kinematics), written in pure Kosh.
+#
+# Angle convention (radians, side view):
+#   0 = limb points straight DOWN, positive = swings toward the direction the
+#   figure faces, pi = straight UP.
+#   arm : upper arm angle = a,  forearm angle = a + elbow_bend   (elbow bends forward)
+#   leg : thigh angle     = t,  shin angle    = t - knee_bend    (knee bends backward)
+# The pelvis height is solved from the legs, so the lower foot always stands on
+# the ground; "lift" raises the whole body (jumps).
+
+let RIG_PI = 3.141592653589793
+
+let RIG_TORSO     = 95
+let RIG_NECK      = 12
+let RIG_HEAD_R    = 28
+let RIG_SHOULDER  = 10
+let RIG_UPPER_ARM = 52
+let RIG_FOREARM   = 50
+let RIG_THIGH     = 62
+let RIG_SHIN      = 62
+
+fn rig_default_pose():
+    return {
+        "lean": 0.0, "lift": 0.0, "head": 0.0,
+        "la": 0.05, "lae": 0.15, "ra": -0.05, "rae": 0.15,
+        "ll": 0.0, "lk": 0.0, "rl": 0.0, "rk": 0.0
+    }
+
+# Point from (x, y) in direction "a" (0 = down), length d, mirrored by facing f.
+fn rig_down(x, y, a, d, f):
+    return [x + _sin(a) * d * f, y + _cos(a) * d]
+
+# (x, y) = point on the ground under the pelvis. Returns a map of joint points.
+fn rig_solve(pose, x, y, facing, sc):
+    let f = facing
+    let lh = (RIG_THIGH * _cos(pose["ll"]) + RIG_SHIN * _cos(pose["ll"] - pose["lk"])) * sc
+    let rh = (RIG_THIGH * _cos(pose["rl"]) + RIG_SHIN * _cos(pose["rl"] - pose["rk"])) * sc
+    let py = y - max(lh, rh) - pose["lift"] * sc
+    let pelvis = [x, py]
+
+    # torso points up and leans toward the facing direction
+    let neck = rig_down(x, py, 3.141592653589793 - pose["lean"], RIG_TORSO * sc, f)
+    let shoulder = rig_down(x, py, 3.141592653589793 - pose["lean"], (RIG_TORSO - RIG_SHOULDER) * sc, f)
+    let head = rig_down(neck[0], neck[1], 3.141592653589793 - pose["lean"] - pose["head"], (RIG_NECK + RIG_HEAD_R) * sc, f)
+
+    let le = rig_down(shoulder[0], shoulder[1], pose["la"], RIG_UPPER_ARM * sc, f)
+    let lhand = rig_down(le[0], le[1], pose["la"] + pose["lae"], RIG_FOREARM * sc, f)
+    let re = rig_down(shoulder[0], shoulder[1], pose["ra"], RIG_UPPER_ARM * sc, f)
+    let rhand = rig_down(re[0], re[1], pose["ra"] + pose["rae"], RIG_FOREARM * sc, f)
+
+    let lknee = rig_down(x, py, pose["ll"], RIG_THIGH * sc, f)
+    let lfoot = rig_down(lknee[0], lknee[1], pose["ll"] - pose["lk"], RIG_SHIN * sc, f)
+    let rknee = rig_down(x, py, pose["rl"], RIG_THIGH * sc, f)
+    let rfoot = rig_down(rknee[0], rknee[1], pose["rl"] - pose["rk"], RIG_SHIN * sc, f)
+
+    return {
+        "pelvis": pelvis, "neck": neck, "shoulder": shoulder, "head": head,
+        "le": le, "lh": lhand, "re": re, "rh": rhand,
+        "lk": lknee, "lf": lfoot, "rk": rknee, "rf": rfoot,
+        "facing": f, "sc": sc
+    }

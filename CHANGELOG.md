@@ -3,6 +3,50 @@
 Versions are `0.x` until the roadmap's 1.0 criteria are met (see
 `ROADMAP_STATUS_UPDATED.md`). Newest first.
 
+## v0.023.0 - 2026-12-11
+
+Language and runtime additions needed to build real tools (video, audio, file pipelines) in Kosh itself.
+The first user is `examples/stickman`, a stickman animation engine written in pure Kosh that renders
+frames with `vision_*` and encodes an MP4 through ffmpeg. Requires v0.022.0. Nothing here changes the
+behaviour of existing programs: `len()` and `substring()` still count bytes.
+
+### Language
+- **Compound assignment**: `+=  -=  *=  /=  %=` on variables, `a[i]`, `m["k"]` and `obj.attr`. Desugared in
+  the parser to `target = target <op> value`; the target is copied, so it must be free of side effects
+  (`f() += 1` is a syntax error with a clear message).
+- **Power operator `**`**: right associative, binds tighter than unary minus on its left
+  (`-2 ** 2 == -4`, `2 ** 3 ** 2 == 512`, `2 ** -1 == 0.5`); compiles to the existing `pow()` builtin.
+
+### New builtins
+- `exec(argv [, opts])`: run a program without a shell (`exec(["ffmpeg", "-i", "a b.mp4", "o.gif"])`).
+  Options `timeout_s` (exact, default 600), `max_bytes`, `stdin`. Returns `{ok, code, stdout, stderr, error}`.
+  Built on the hardened process runner already used by `ssh_client`; `kt_spawn` gained a configurable
+  grace period so `exec` timeouts are exact while the HTTP/FTP/SMTP callers keep their +5 s.
+- `http_download(url, path [, opts])`: binary-safe download to a file (HTTP responses with NUL bytes can
+  not be returned as Kosh strings). Writes `path.part` and renames on success, so a failed or 404 download
+  never leaves a file at `path`. Supports `method`, `headers`, `body`, `timeout_s`, `max_bytes`; follows up
+  to 5 http/https redirects; URL and headers travel to curl on stdin, as for every other request.
+- UTF-8 text: `utf8_len`, `utf8_substring`, `chars`, `ord`, `chr`, `utf8_valid`. Malformed bytes count as one
+  character each, so none of them can hang or read past the end of a string.
+- Files: `list_dir` (sorted), `make_dir` (mkdir -p), `is_dir`, `file_size`, `copy_file`, `rename_file`.
+- Binary files: `read_bytes(path [, offset, count])` (max 32 MB per call) and `write_bytes(path, array [, append])`.
+- New module `src/ext_lib.c`. See `docs/language-extensions.md`.
+
+### Tests and tooling
+- New suite `tests/suites/language_ext.kh` (47 checks: every operator form, precedence, UTF-8 with Arabic-script
+  and emoji text, filesystem and binary round trips, `exec` success / failure / missing program), wired into
+  `tests/run_all.kh`.
+- `packages/registry.json` regenerated: it had been stale since the WebSocket / MQTT commit, so
+  `python tools/gen_registry.py --check` failed on a clean checkout.
+- `examples/stickman/`: rig with forward kinematics, six actions with cross-fades, a timeline builder, scene
+  and caption drawing, and the ffmpeg encoder; 16 s / 385 frames render in about 55 s.
+
+### Known limits
+- No audio, TTF fonts or Urdu text shaping yet; `vision_*` has no alpha blending or anti-aliasing (the
+  stickman example renders at 1920x1080 and lets ffmpeg downscale to 1280x720 to hide that).
+- The Windows branches of `exec` and `http_download` reuse the existing `CreateProcess` runner but were only
+  compile-checked, like the other Windows code paths.
+
 ## v0.022.0 - 2026-11-26
 
 Everything that was still open from the review: the remaining packages audited, language-level bugs

@@ -19,6 +19,8 @@ void requests_register_all(Environment *env);
 void fn_curl_ftp(Value *result, Interpreter *interp, int argc, Value *args);
 void fn_curl_smtp(Value *result, Interpreter *interp, int argc, Value *args);
 void fn_ssh_exec(Value *result, Interpreter *interp, int argc, Value *args);
+void fn_exec(Value *result, Interpreter *interp, int argc, Value *args);
+void fn_http_download(Value *result, Interpreter *interp, int argc, Value *args);
 
 /* Export function pointers for VM registration */
 void fn_http_get(Value *result, Interpreter *interp, int argc, Value *args);

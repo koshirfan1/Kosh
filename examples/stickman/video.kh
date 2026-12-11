@@ -1,0 +1,25 @@
+# video.kh — frames -> MP4 through ffmpeg (needs the exec() builtin).
+
+fn pad5(n):
+    let s = str(n)
+    while len(s) < 5:
+        s = "0" + s
+    return s
+
+fn video_clear_dir(dir):
+    let names = list_dir(dir)
+    if names == nil:
+        return 0
+    for n in names:
+        remove_file(dir + "/" + n)
+    return len(names)
+
+# Renders at a higher resolution than the output and lets ffmpeg's lanczos
+# downscale smooth the edges (the vision_* primitives are not anti-aliased).
+fn video_encode(frames_dir, fps, out_path, out_w, out_h):
+    let args = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-framerate", str(fps), "-i", frames_dir + "/f%05d.png",
+        "-vf", "scale=" + str(out_w) + ":" + str(out_h) + ":flags=lanczos",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-movflags", "+faststart",
+        out_path]
+    return exec(args, {"timeout_s": 1800})
