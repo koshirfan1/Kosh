@@ -76,16 +76,40 @@ fn scene_shadow(img, x, ground_y, lift, sc):
     let k = 1 - min(0.65, lift / 420)
     canvas_ellipse(img, x, ground_y + 8 * sc, 62 * sc * k, 8 * sc * k, 30, 70, 36, floor(95 * k))
 
-# translucent rounded caption box with TrueType text, centred at the bottom
+# split text into lines no wider than max_w pixels
+fn scene_wrap_lines(font, text, size, max_w):
+    let lines = []
+    let cur = ""
+    for w in split(text, " "):
+        let trial = w
+        if cur != "":
+            trial = cur + " " + w
+        if cur != "" and canvas_text_width(font, trial, size) > max_w:
+            lines = push(lines, cur)
+            cur = w
+        else:
+            cur = trial
+    if cur != "":
+        lines = push(lines, cur)
+    return lines
+
+# translucent rounded caption box with TrueType text (word-wrapped), centred at the bottom
 fn scene_caption(img, w, h, font, text, size):
-    let tw = canvas_text_width(font, text, size)
+    let lines = scene_wrap_lines(font, text, size, w * 0.78)
+    let lh = size * 1.28
+    let tw = 0
+    for ln in lines:
+        tw = max(tw, canvas_text_width(font, ln, size))
     let padx = size * 0.9
-    let bh = size * 1.9
+    let pady = size * 0.55
     let bw = tw + 2 * padx
+    let bh = len(lines) * lh + 2 * pady - (lh - size) 
     let bx = (w - bw) / 2
-    let by = h - bh - 34
-    canvas_rrect(img, bx, by, bw, bh, bh / 2, 18, 22, 38, 178)
-    canvas_text(img, font, bx + padx, by + bh / 2 + size * 0.34, text, size, 255, 255, 255)
+    let by = h - bh - 30
+    canvas_rrect(img, bx, by, bw, bh, min(size * 0.9, bh / 2), 18, 22, 38, 178)
+    for i in range(len(lines)):
+        let lw = canvas_text_width(font, lines[i], size)
+        canvas_text(img, font, (w - lw) / 2, by + pady + size * 0.8 + i * lh, lines[i], size, 255, 255, 255)
 
 fn scene_title(img, w, font, text, size):
     let tw = canvas_text_width(font, text, size)

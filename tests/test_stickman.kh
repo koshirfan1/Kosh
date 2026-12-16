@@ -1,0 +1,192 @@
+# Tests for examples/stickman: narration timing, footsteps, voice engines, soundtrack, frames, mux.
+#   ./kosh tests/test_stickman.kh        (run from the project root)
+# Needs ffmpeg for the last section; the espeak and font checks are skipped when those are missing.
+import "../packages/test/test.kh"
+import "../examples/stickman/rig.kh"
+import "../examples/stickman/motion.kh"
+import "../examples/stickman/scene.kh"
+import "../examples/stickman/render.kh"
+import "../examples/stickman/video.kh"
+import "../examples/stickman/voice.kh"
+import "../examples/stickman/sound.kh"
+
+fn near(a, b, tol):
+    return abs(a - b) <= tol
+
+let t = test_suite("stickman: voice, sound, timeline, frames")
+
+# ── timeline: distance, narration and captions ────────────────────────
+MOTION_SCALE = 1.6
+let tl = timeline_build([
+    {"act": "idle", "dur": 1.0},
+    {"act": "walk", "to": 700},
+    {"act": "wave", "dur": 1.0, "say": "Hello there", "audio_dur": 3.0},
+    {"act": "run", "to": 100, "say": "Short", "audio_dur": 0.5}
+], 100)
+let segs = tl["segs"]
+t = test_eq(t, "timeline: four segments", len(segs), 4)
+t = test_true(t, "walk: duration from distance and speed", near(segs[1]["dur"], 600 / MOTION_WALK_V, 0.001))
+t = test_true(t, "walk: ends where it was told to", near(segs[2]["x0"], 700, 0.001))
+t = test_true(t, "narration lengthens a short segment", near(segs[2]["dur"], 3.0 + MOTION_SAY_PAD, 0.001))
+t = test_eq(t, "caption defaults to the spoken text", segs[2]["caption"], "Hello there")
+t = test_true(t, "a long walk is not shortened by short narration", near(segs[3]["dur"], 600 / MOTION_RUN_V, 0.001))
+t = test_eq(t, "walking left faces left", segs[3]["face"], -1)
+t = test_true(t, "segments are back to back", near(segs[2]["t0"], segs[1]["t1"], 0.0001) and near(tl["total"], segs[3]["t1"], 0.0001))
+let st = timeline_at(tl, 2.0)
+t = test_true(t, "timeline_at: position part-way along the walk", st["x"] > 100 and st["x"] < 700)
+t = test_true(t, "timeline_at: past the end clamps to the last segment", timeline_at(tl, 999)["x"] == 100)
+
+# ── footsteps ─────────────────────────────────────────────────────────
+let walk = segs[1]
+let steps = motion_step_times(walk)
+let cyc = motion_cycle_len("walk")
+t = test_true(t, "steps: first foot strike a quarter cycle in", near(steps[0] - walk["t0"], walk["dur"] * (cyc * 0.25) / 600, 0.0001))
+t = test_true(t, "steps: one every half cycle", near(steps[1] - steps[0], walk["dur"] * (cyc * 0.5) / 600, 0.0001))
+t = test_true(t, "steps: count matches the distance", len(steps) == floor((600 - cyc * 0.25) / (cyc * 0.5)) + 1)
+let inside = true
+for s in steps:
+    if s < walk["t0"] or s > walk["t1"]:
+        inside = false
+t = test_true(t, "steps: all fall inside the segment", inside)
+t = test_eq(t, "steps: none while waving", len(motion_step_times(segs[2])), 0)
+t = test_true(t, "run: longer cycle than walking", motion_cycle_len("run") > motion_cycle_len("walk"))
+
+# ── voice: config, ids, cache names ───────────────────────────────────
+let c1 = voice_config("sapi:Microsoft Zira Desktop", 1.0)
+t = test_eq(t, "config: provider", c1["provider"], "sapi")
+t = test_eq(t, "config: voice with spaces", c1["voice"], "Microsoft Zira Desktop")
+t = test_eq(t, "config: voice containing a colon", voice_config("x:a:b", 1.0)["voice"], "a:b")
+t = test_eq(t, "config: provider only", voice_config("espeak", 1.0)["voice"], "")
+t = test_eq(t, "clean id keeps letters, digits, - and _", voice_clean_id("ab-C_9"), "ab-C_9")
+t = test_eq(t, "clean id drops path and URL characters", voice_clean_id("a/b?c=../d"), "abcd")
+let ca = voice_cache_name(voice_config("espeak:en", 1.0), "hello")
+t = test_eq(t, "cache name: stable", ca, voice_cache_name(voice_config("espeak:en", 1.0), "hello"))
+t = test_neq(t, "cache name: depends on the text", ca, voice_cache_name(voice_config("espeak:en", 1.0), "hello!"))
+t = test_neq(t, "cache name: depends on the voice", ca, voice_cache_name(voice_config("espeak:de", 1.0), "hello"))
+t = test_neq(t, "cache name: depends on the speed", ca, voice_cache_name(voice_config("espeak:en", 1.2), "hello"))
+t = test_neq(t, "cache name: depends on the engine", ca, voice_cache_name(voice_config("say:en", 1.0), "hello"))
+t = test_eq(t, "cache name: sha-256 hex", len(ca), 64)
+t = test_true(t, "estimate: about 2.6 words per second", near(voice_estimate("one two three four five six seven eight nine ten eleven twelve thirteen"), 5.0, 0.01))
+t = test_eq(t, "estimate: never below one second", voice_estimate("Hi"), 1.0)
+t = test_false(t, "unknown engine fails cleanly", voice_run_engine(voice_config("nonesuch", 1.0), "x", "tests/_v.raw")["ok"])
+if voice_env("OPENAI_API_KEY") == nil:
+    t = test_false(t, "openai without a key fails cleanly", voice_run_engine({"provider": "openai", "voice": "", "speed": 1.0}, "x", "tests/_v.raw")["ok"])
+else:
+    t = test_skip(t, "openai-without-a-key check (OPENAI_API_KEY is set)")
+t = test_false(t, "elevenlabs needs a voice id", voice_engine_elevenlabs({"provider": "elevenlabs", "voice": "///", "speed": 1.0}, "x", "tests/_v.raw")["ok"])
+
+let have_espeak = voice_program_works(["espeak-ng", "--version"])
+if have_espeak:
+    let cfg = voice_config("espeak:en-us", 1.0)
+    let r = voice_clip(cfg, "Testing one two three.", "tests/fixtures/_voice_cache")
+    t = test_true(t, "espeak: speech is produced", r["ok"])
+    t = test_true(t, "espeak: 44.1 kHz mono", audio_info(r["clip"])["rate"] == 44100 and audio_info(r["clip"])["channels"] == 1)
+    t = test_true(t, "espeak: a plausible duration", audio_info(r["clip"])["seconds"] > 0.8 and audio_info(r["clip"])["seconds"] < 6)
+    t = test_true(t, "espeak: it is audible", audio_peak(r["clip"]) > 0.05)
+    t = test_false(t, "espeak: first call is not cached", r["cached"])
+    t = test_true(t, "espeak: second call comes from the cache", voice_clip(cfg, "Testing one two three.", "tests/fixtures/_voice_cache")["cached"])
+    let prep = voice_prepare([{"act": "idle", "dur": 1.0, "say": "Testing one two three."}], cfg, "tests/fixtures/_voice_cache")
+    t = test_true(t, "prepare: clip and real duration attached", has(prep[0], "clip") and prep[0]["audio_dur"] > 0.8)
+    for n in list_dir("tests/fixtures/_voice_cache"):
+        remove_file("tests/fixtures/_voice_cache/" + n)
+else:
+    t = test_skip(t, "espeak-ng checks (not installed)")
+let silent = voice_prepare([{"act": "idle", "dur": 1.0, "say": "one two three four five six"}], nil, "tests/fixtures/_voice_cache")
+t = test_true(t, "no voice: duration is estimated, no clip", silent[0]["audio_dur"] > 1.0 and not has(silent[0], "clip"))
+
+# ── sound design ──────────────────────────────────────────────────────
+let pts = sound_duck_points([[2.0, 4.0], [4.2, 6.0], [10.0, 11.0]], 0.35)
+let ascending = true
+for i in range(1, len(pts)):
+    if pts[i][0] < pts[i - 1][0]:
+        ascending = false
+t = test_true(t, "duck points: times never go backwards", ascending)
+t = test_eq(t, "duck points: start at full level", pts[0][1], 1.0)
+let lowest = 1.0
+for p in pts:
+    lowest = min(lowest, p[1])
+t = test_eq(t, "duck points: reach the duck level", lowest, 0.35)
+let mus = sound_music(7.0, 1.0)
+t = test_eq(t, "music: stereo", audio_info(mus)["channels"], 2)
+t = test_true(t, "music: audible but gentle", audio_peak(mus) > 0.05 and audio_peak(mus) < 0.8)
+let st1 = audio_new(1.0, 44100, 2)
+sound_step(st1, 0.1, 3, 1.0)
+t = test_true(t, "step sound: loud right at the footfall", audio_rms(st1, 0.1, 0.05) > 0.02)
+t = test_eq(t, "step sound: silent before it", audio_peak(st1, 0, 0.09), 0)
+let jmp = audio_new(1.0, 44100, 2)
+sound_jump(jmp, 0.1, 1.0)
+sound_land(jmp, 0.7, 1.0)
+t = test_true(t, "jump and landing sounds are audible", audio_peak(jmp, 0.1, 0.4) > 0.05 and audio_peak(jmp, 0.7, 0.2) > 0.2)
+
+# soundtrack for a timeline with one synthetic "narration" clip
+let clip = audio_new(1.5, 44100, 1)
+audio_tone(clip, 0, 1.5, 300, 0.5, {"wave": "saw"})
+let tl2 = timeline_build([
+    {"act": "idle", "dur": 0.5},
+    {"act": "walk", "to": 500, "say": "x", "clip": clip, "audio_dur": 1.5},
+    {"act": "jump", "dur": 1.2},
+    {"act": "idle", "dur": 0.5}
+], 100)
+let tr = sound_soundtrack(tl2)
+t = test_true(t, "soundtrack: normalised to 0.92", near(audio_peak(tr["master"]), 0.92, 0.01))
+t = test_true(t, "soundtrack: covers the timeline plus a tail", audio_info(tr["master"])["seconds"] > tl2["total"])
+t = test_true(t, "soundtrack: narration track exists and is placed at the segment", tr["voice"] != nil and audio_peak(tr["voice"], 0, 0.5 + MOTION_SAY_LEAD - 0.01) == 0 and audio_peak(tr["voice"], 0.7, 0.5) > 0.5)
+t = test_true(t, "soundtrack: ends faded out", audio_peak(tr["master"], audio_info(tr["master"])["seconds"] - 0.01, 0.01) < 0.05)
+let tl3 = timeline_build([{"act": "idle", "dur": 1.0}], 100)
+t = test_nil(t, "soundtrack without narration has no voice track", sound_soundtrack(tl3)["voice"])
+
+# ── frames and fonts ──────────────────────────────────────────────────
+let rc = render_setup(320, 180, 148, 0.3)
+t = test_eq(t, "render_setup: frame buffer has the right size", rc["frame"]["width"], 320)
+let tl4 = timeline_build([{"act": "walk", "to": 250, "say": "A caption that is long enough to need wrapping onto two lines for sure", "audio_dur": 1.0}], 40)
+let im = render_frame(rc, tl4, 0.5, 1, "TITLE")
+t = test_true(t, "render_frame returns the frame", im["height"] == 180)
+let px = vision_get_pixel(im, 160, 20)
+t = test_true(t, "frame: sky colour near the top", px["b"] > px["r"])
+t = test_true(t, "frame: figure ink is drawn", vision_get_pixel(im, 30, 5)["r"] > 0)
+rc["voice"] = tr["voice"]
+t = test_true(t, "render_frame with a voice track (lip-sync) works", render_frame(rc, tl4, 1.0, 2, "")["width"] == 320)
+if rc["font"] == nil:
+    t = test_skip(t, "caption wrapping (no system font found)")
+else:
+    let words = "one two three four five six seven eight nine ten"
+    let lines = scene_wrap_lines(rc["font"], words, 20, 150)
+    t = test_true(t, "wrap: needs several lines", len(lines) >= 3)
+    let widest = 0
+    for ln in lines:
+        widest = max(widest, canvas_text_width(rc["font"], ln, 20))
+    t = test_true(t, "wrap: no line exceeds the limit", widest <= 150)
+    let rebuilt = ""
+    for ln in lines:
+        if rebuilt != "":
+            rebuilt += " "
+        rebuilt += ln
+    t = test_eq(t, "wrap: no word is lost or reordered", rebuilt, words)
+    t = test_eq(t, "wrap: a single long word stays on one line", len(scene_wrap_lines(rc["font"], "Supercalifragilistic", 20, 20)), 1)
+
+# ── ffmpeg: frames -> segment -> concat -> mux ────────────────────────
+if voice_program_works(["ffmpeg", "-version"]):
+    make_dir("tests/fixtures/_sm")
+    video_clear_dir("tests/fixtures/_sm")
+    for i in range(24):
+        let f = render_frame(rc, tl4, i / 24, i, "")
+        vision_save(f, "tests/fixtures/_sm/f" + pad5(i) + ".bmp")
+    let e1 = video_encode_segment("tests/fixtures/_sm", 0, 12, 24, "tests/fixtures/_sm/a.mp4")
+    let e2 = video_encode_segment("tests/fixtures/_sm", 12, 12, 24, "tests/fixtures/_sm/b.mp4")
+    t = test_true(t, "ffmpeg: first segment encodes", e1["ok"])
+    t = test_true(t, "ffmpeg: second segment encodes from a later start number", e2["ok"])
+    let cj = video_concat("tests/fixtures/_sm", ["a.mp4", "b.mp4"], "tests/fixtures/_sm/all.mp4")
+    t = test_true(t, "ffmpeg: segments join without re-encoding", cj["ok"])
+    let snd = audio_new(1.2, 44100, 2)
+    audio_tone(snd, 0, 1.2, 440, 0.3)
+    audio_save(snd, "tests/fixtures/_sm/a.wav")
+    let mx = video_mux("tests/fixtures/_sm/all.mp4", "tests/fixtures/_sm/a.wav", "tests/fixtures/_sm/out.mp4")
+    t = test_true(t, "ffmpeg: video and audio mux", mx["ok"])
+    let probe = exec(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,nb_frames", "-of", "csv=p=0", "tests/fixtures/_sm/out.mp4"])
+    t = test_true(t, "ffprobe: one video and one audio stream", probe["ok"] and contains(probe["stdout"], "video") and contains(probe["stdout"], "audio"))
+    t = test_true(t, "ffprobe: all 24 frames survived the join", probe["ok"] and contains(probe["stdout"], "video,24"))
+    video_clear_dir("tests/fixtures/_sm")
+else:
+    t = test_skip(t, "ffmpeg checks (not installed)")
+
+test_run(t)

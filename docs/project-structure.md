@@ -47,6 +47,7 @@ requests_lib, net                 # native HTTP client
 webi_lib                          # native HTTP server, MIME table, path-safe file resolution, rate limiter, DNS helpers
 sqlite_lib                        # real libsqlite3 bridge (needs libsqlite3-dev)
 vision_lib / vision_cv / vision_cascade / vision_font   # image I/O, filters, Haar-cascade detection
+audio_lib                         # float audio buffers, synthesis, mixing, effects, WAV load/save
 canvas_lib                        # anti-aliased 2D drawing, alpha, gradients, sprites, blur/grade/grain, TrueType text
 tensor_lib                        # Tensor type with autograd
 crypto_lib, crypto_aead           # SHA-256/HMAC/PBKDF2/HKDF, ChaCha20-Poly1305, X25519

@@ -1,0 +1,250 @@
+# tests/suites/audio.kh — audio buffers, synthesis, mixing, effects and WAV files.
+import "test"
+
+fn au_near(a, b, tol):
+    return abs(a - b) <= tol
+
+# positive-going zero crossings in the first `count` frames of channel 0
+fn au_crossings(buf, count):
+    let s = audio_samples(buf, 0, count)
+    let n = 0
+    for i in range(1, len(s)):
+        if s[i - 1] < 0 and s[i] >= 0:
+            n += 1
+    return n
+
+# copy of a valid 16-bit mono WAV (1000 frames) with some header bytes overwritten, loaded back
+fn au_crafted(patches, cut):
+    let base = audio_new(1000 / 22050, 22050, 1)
+    audio_tone(base, 0, 0.04, 440, 0.5)
+    audio_save(base, "tests/fixtures/_craft.wav")
+    audio_free(base)
+    let bytes = read_bytes("tests/fixtures/_craft.wav")
+    for pt in patches:
+        for i in range(1, len(pt)):
+            bytes[pt[0] + i - 1] = pt[i]
+    if cut > 0:
+        let shorter = []
+        for i in range(cut):
+            shorter = push(shorter, bytes[i])
+        bytes = shorter
+    write_bytes("tests/fixtures/_craft.wav", bytes)
+    let l = audio_load("tests/fixtures/_craft.wav")
+    remove_file("tests/fixtures/_craft.wav")
+    return l
+
+fn suite_audio():
+    let t = test_suite("Audio (synthesis, mixing, WAV)")
+
+    # ── create / info ─────────────────────────────────────────────────
+    let a = audio_new(1.0)
+    let inf = audio_info(a)
+    t = test_eq(t, "new: default rate", inf["rate"], 44100)
+    t = test_eq(t, "new: default mono", inf["channels"], 1)
+    t = test_eq(t, "new: one second of frames", inf["frames"], 44100)
+    t = test_eq(t, "new: silent", inf["peak"], 0)
+    let st = audio_new(0.5, 22050, 2)
+    t = test_eq(t, "new: custom rate", audio_info(st)["rate"], 22050)
+    t = test_eq(t, "new: stereo", audio_info(st)["channels"], 2)
+    t = test_eq(t, "new: handle carries frames", st["frames"], 11025)
+
+    # ── tone: frequency, amplitude, waveforms ─────────────────────────
+    audio_tone(a, 0, 1.0, 1000, 0.5, {"attack": 0, "release": 0})
+    t = test_true(t, "tone: 1000 Hz gives 1000 cycles per second", au_near(au_crossings(a, 44100), 1000, 1))
+    t = test_true(t, "tone: peak equals the volume", au_near(audio_peak(a), 0.5, 0.005))
+    t = test_true(t, "tone: sine rms is peak / sqrt(2)", au_near(audio_rms(a), 0.5 / 1.41421356, 0.005))
+    let sq = audio_new(0.2)
+    audio_tone(sq, 0, 0.2, 500, 0.4, {"wave": "square", "attack": 0, "release": 0})
+    t = test_true(t, "square: rms equals the volume", au_near(audio_rms(sq), 0.4, 0.01))
+    let sw = audio_new(0.2)
+    audio_tone(sw, 0, 0.2, 500, 0.9, {"wave": "saw", "attack": 0, "release": 0})
+    t = test_true(t, "saw: rms is peak / sqrt(3)", au_near(audio_rms(sw), 0.9 / 1.7320508, 0.01))
+    let tr = audio_new(0.2)
+    audio_tone(tr, 0, 0.2, 500, 0.9, {"wave": "triangle", "attack": 0, "release": 0})
+    t = test_true(t, "triangle: rms is peak / sqrt(3)", au_near(audio_rms(tr), 0.9 / 1.7320508, 0.01))
+    let sweep = audio_new(1.0)
+    audio_tone(sweep, 0, 1.0, 200, 0.5, {"freq_end": 800, "attack": 0, "release": 0})
+    let lo = au_crossings(sweep, 11025)
+    let hi = audio_samples(sweep, 33075, 11025)
+    let hn = 0
+    for i in range(1, len(hi)):
+        if hi[i - 1] < 0 and hi[i] >= 0:
+            hn += 1
+    t = test_true(t, "tone: upward sweep gets faster", hn > lo * 1.8)
+
+    # ── envelope of a note ────────────────────────────────────────────
+    let env = audio_new(1.0)
+    audio_tone(env, 0, 1.0, 440, 1.0, {"attack": 0.2, "release": 0.2})
+    t = test_true(t, "attack: starts silent", audio_peak(env, 0, 0.005) < 0.05)
+    t = test_true(t, "attack: reaches full level", audio_peak(env, 0.4, 0.2) > 0.98)
+    t = test_true(t, "release: ends silent", audio_peak(env, 0.995, 0.005) < 0.05)
+
+    # ── placement and clipping ────────────────────────────────────────
+    let pl = audio_new(1.0)
+    audio_tone(pl, 0.5, 0.25, 440, 0.8)
+    t = test_eq(t, "placement: silence before the note", audio_peak(pl, 0, 0.49), 0)
+    t = test_true(t, "placement: note is there", audio_peak(pl, 0.5, 0.25) > 0.7)
+    t = test_eq(t, "placement: silence after the note", audio_peak(pl, 0.76, 0.24), 0)
+    audio_tone(pl, 0.9, 5.0, 440, 0.5)
+    audio_tone(pl, -3.0, 5.0, 440, 0.5)
+    t = test_true(t, "placement: notes past either end are clipped, not an error", audio_peak(pl) > 0.7)
+
+    # ── noise ─────────────────────────────────────────────────────────
+    let nz = audio_new(1.0)
+    audio_noise(nz, 0, 1.0, 1.0, {"attack": 0, "release": 0})
+    t = test_true(t, "noise: white rms is volume / sqrt(3)", au_near(audio_rms(nz), 0.57735, 0.02))
+    let n2 = audio_new(1.0)
+    audio_noise(n2, 0, 1.0, 1.0, {"attack": 0, "release": 0})
+    t = test_true(t, "noise: same seed repeats", au_near(audio_rms(n2), audio_rms(nz), 0.0000001))
+    let n3 = audio_new(1.0)
+    audio_noise(n3, 0, 1.0, 1.0, {"attack": 0, "release": 0, "seed": 9})
+    t = test_true(t, "noise: other seed differs", audio_samples(n3, 100, 1)[0] != audio_samples(nz, 100, 1)[0])
+    let nl = audio_new(1.0)
+    audio_noise(nl, 0, 1.0, 1.0, {"attack": 0, "release": 0, "lowpass": 300})
+    t = test_true(t, "noise: low-pass makes it quieter", audio_rms(nl) < audio_rms(nz) * 0.3)
+    let nb = audio_new(1.0)
+    audio_noise(nb, 0, 1.0, 1.0, {"attack": 0, "release": 0, "color": "brown"})
+    t = test_true(t, "noise: brown is smoother than white", audio_rms(nb) > 0 and au_crossings(nb, 44100) < au_crossings(nz, 44100) * 0.5)
+
+    # ── mixing, gain, pan ─────────────────────────────────────────────
+    let m1 = audio_new(1.0)
+    let src = audio_new(0.25)
+    audio_tone(src, 0, 0.25, 440, 0.4, {"attack": 0, "release": 0})
+    audio_mix(m1, src, 0.5)
+    t = test_eq(t, "mix: nothing before the offset", audio_peak(m1, 0, 0.49), 0)
+    t = test_true(t, "mix: source arrives at the offset", au_near(audio_peak(m1, 0.5, 0.25), 0.4, 0.01))
+    audio_mix(m1, src, 0.5, 0.5)
+    t = test_true(t, "mix: adds with gain", au_near(audio_peak(m1, 0.5, 0.25), 0.6, 0.01))
+    audio_mix(m1, src, 0.9)
+    audio_mix(m1, src, -0.1)
+    t = test_true(t, "mix: out-of-range placement is clipped", audio_peak(m1) > 0.5)
+    let sm = audio_new(0.25, 44100, 2)
+    audio_mix(sm, src, 0, 1.0, -1)
+    t = test_true(t, "pan -1: left carries the sound", audio_peak(sm) > 0.39)
+    let sr = audio_samples(sm, 0, 1000, 1)
+    let rmax = 0
+    for v in sr:
+        rmax = max(rmax, abs(v))
+    t = test_eq(t, "pan -1: right is silent", rmax, 0)
+    let sc = audio_new(0.25, 44100, 2)
+    audio_mix(sc, src, 0)
+    t = test_true(t, "pan 0: both channels equal the mono level", au_near(audio_peak(sc), 0.4, 0.01))
+    let down = audio_new(0.25)
+    audio_mix(down, sm, 0)
+    t = test_true(t, "stereo into mono averages the channels", au_near(audio_peak(down), 0.2, 0.01))
+    let g = audio_copy(src)
+    audio_gain(g, 0.5)
+    t = test_true(t, "gain: halves the level", au_near(audio_peak(g), 0.2, 0.005))
+    audio_gain(g, 0, 0, 0.1)
+    t = test_eq(t, "gain: window mutes the first 100 ms", audio_peak(g, 0, 0.099), 0)
+    t = test_true(t, "gain: outside the window is kept", audio_peak(g, 0.12, 0.1) > 0.15)
+
+    # ── fade, envelope, normalize ─────────────────────────────────────
+    let f = audio_new(1.0)
+    audio_tone(f, 0, 1.0, 440, 1.0, {"attack": 0, "release": 0, "wave": "square"})
+    audio_fade(f, 0.25, 0.25)
+    t = test_true(t, "fade: first sample is silent", audio_peak(f, 0, 0.001) < 0.01)
+    t = test_true(t, "fade: middle is untouched", au_near(audio_peak(f, 0.4, 0.2), 1.0, 0.001))
+    t = test_true(t, "fade: last sample is silent", audio_peak(f, 0.999, 0.001) < 0.01)
+    let e = audio_new(1.0)
+    audio_tone(e, 0, 1.0, 440, 1.0, {"attack": 0, "release": 0, "wave": "square"})
+    audio_envelope(e, [[0.0, 1.0], [0.4, 1.0], [0.5, 0.2], [0.8, 0.2], [0.9, 1.0]])
+    t = test_true(t, "envelope: full level at the start", au_near(audio_peak(e, 0, 0.3), 1.0, 0.001))
+    t = test_true(t, "envelope: ducked level in the middle", au_near(audio_peak(e, 0.55, 0.2), 0.2, 0.001))
+    t = test_true(t, "envelope: halfway down the ramp", au_near(audio_peak(e, 0.449, 0.002), 0.6, 0.02))
+    t = test_true(t, "envelope: recovered after the last point", au_near(audio_peak(e, 0.95, 0.04), 1.0, 0.001))
+    let nm = audio_new(0.3)
+    audio_tone(nm, 0, 0.3, 440, 0.1)
+    let ng = audio_normalize(nm)
+    t = test_true(t, "normalize: peak becomes 0.97", au_near(audio_peak(nm), 0.97, 0.001))
+    t = test_true(t, "normalize: returns the gain it applied", au_near(ng, 9.7, 0.1))
+    t = test_eq(t, "normalize: silence stays silent (gain 1)", audio_normalize(audio_new(0.1)), 1)
+
+    # ── filters and echo ──────────────────────────────────────────────
+    let hi_tone = audio_new(0.5)
+    audio_tone(hi_tone, 0, 0.5, 10000, 0.8, {"attack": 0, "release": 0})
+    let before = audio_rms(hi_tone)
+    audio_lowpass(hi_tone, 500)
+    t = test_true(t, "lowpass: kills a tone far above the cutoff", audio_rms(hi_tone) < before * 0.1)
+    let lo_tone = audio_new(0.5)
+    audio_tone(lo_tone, 0, 0.5, 60, 0.8, {"attack": 0, "release": 0})
+    let before2 = audio_rms(lo_tone)
+    audio_highpass(lo_tone, 4000)
+    t = test_true(t, "highpass: kills a tone far below the cutoff", audio_rms(lo_tone) < before2 * 0.1)
+    let ec = audio_new(1.0)
+    audio_tone(ec, 0, 0.02, 1000, 1.0, {"attack": 0, "release": 0})
+    audio_echo(ec, 0.25, 0.5, 0.6)
+    t = test_true(t, "echo: first repeat arrives after the delay", au_near(audio_peak(ec, 0.26, 0.02), 0.6, 0.02))
+    t = test_true(t, "echo: second repeat is fed back", au_near(audio_peak(ec, 0.51, 0.02), 0.3, 0.02))
+    t = test_true(t, "echo: quiet between the repeats", audio_peak(ec, 0.05, 0.15) < 0.01)
+
+    # ── resample ──────────────────────────────────────────────────────
+    let rs = audio_new(1.0, 44100)
+    audio_tone(rs, 0, 1.0, 1000, 0.5, {"attack": 0, "release": 0})
+    let r2 = audio_resample(rs, 22050)
+    t = test_eq(t, "resample: new rate", audio_info(r2)["rate"], 22050)
+    t = test_true(t, "resample: same duration", au_near(audio_info(r2)["seconds"], 1.0, 0.001))
+    t = test_true(t, "resample: pitch is preserved", au_near(au_crossings(r2, 22050), 1000, 2))
+    let r3 = audio_resample(rs, 48000)
+    t = test_true(t, "resample up: pitch is preserved", au_near(au_crossings(r3, 48000), 1000, 2))
+
+    # ── WAV files ─────────────────────────────────────────────────────
+    let w = audio_new(0.5, 32000, 2)
+    audio_tone(w, 0, 0.5, 700, 0.6, {"pan": -0.5})
+    let path16 = "tests/fixtures/_audio16.wav"
+    let path32 = "tests/fixtures/_audio32.wav"
+    t = test_true(t, "save: 16-bit works", audio_save(w, path16))
+    t = test_eq(t, "save: 16-bit file size", file_size(path16), 44 + 16000 * 2 * 2)
+    let l16 = audio_load(path16)
+    t = test_eq(t, "load: rate", audio_info(l16)["rate"], 32000)
+    t = test_eq(t, "load: channels", audio_info(l16)["channels"], 2)
+    t = test_eq(t, "load: frames", audio_info(l16)["frames"], 16000)
+    let a0 = audio_samples(w, 5000, 3)
+    let b0 = audio_samples(l16, 5000, 3)
+    t = test_true(t, "16-bit round trip is exact to one step", au_near(a0[0], b0[0], 0.00004) and au_near(a0[2], b0[2], 0.00004))
+    t = test_true(t, "save: 32-bit float works", audio_save(w, path32, 32))
+    t = test_eq(t, "save: float file size", file_size(path32), 44 + 16000 * 2 * 4)
+    let l32 = audio_load(path32)
+    t = test_eq(t, "32-bit float round trip is exact", audio_samples(w, 777, 1)[0], audio_samples(l32, 777, 1)[0])
+    remove_file(path16)
+    remove_file(path32)
+    t = test_nil(t, "load: missing file is nil", audio_load("tests/fixtures/_nope.wav"))
+    write_file("tests/fixtures/_junk.wav", "this is not a wav file at all, just text that is long enough to pass the size check")
+    t = test_nil(t, "load: garbage is nil", audio_load("tests/fixtures/_junk.wav"))
+    remove_file("tests/fixtures/_junk.wav")
+    let ff = exec(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.5:sample_rate=22050", "-c:a", "pcm_s24le", "tests/fixtures/_ff24.wav"])
+    if ff["ok"]:
+        let l24 = audio_load("tests/fixtures/_ff24.wav")
+        t = test_eq(t, "ffmpeg 24-bit file: rate", audio_info(l24)["rate"], 22050)
+        t = test_true(t, "ffmpeg 24-bit file: 440 Hz", au_near(au_crossings(l24, 22050 / 2), 220, 2))
+        t = test_true(t, "ffmpeg 24-bit file: amplitude", au_near(audio_peak(l24), 0.125, 0.01) or audio_peak(l24) > 0.05)
+        remove_file("tests/fixtures/_ff24.wav")
+    else:
+        t = test_skip(t, "ffmpeg-made WAV (ffmpeg not available)")
+
+    # ── hostile WAV headers must never crash or over-read ─────────────
+    t = test_not_nil(t, "crafted: the unpatched file loads", au_crafted([], 0))
+    t = test_nil(t, "crafted: 0 channels", au_crafted([[22, 0, 0]], 0))
+    t = test_nil(t, "crafted: 6 channels", au_crafted([[22, 6, 0]], 0))
+    t = test_nil(t, "crafted: 12 bits per sample", au_crafted([[34, 12, 0]], 0))
+    t = test_nil(t, "crafted: sample rate 1 Hz", au_crafted([[24, 1, 0, 0, 0]], 0))
+    t = test_nil(t, "crafted: sample rate 4 GHz", au_crafted([[24, 255, 255, 255, 255]], 0))
+    t = test_nil(t, "crafted: fmt chunk longer than the file", au_crafted([[16, 255, 255, 255, 127]], 0))
+    t = test_nil(t, "crafted: format tag 99", au_crafted([[20, 99, 0]], 0))
+    let big = au_crafted([[40, 255, 255, 255, 255]], 0)
+    t = test_true(t, "crafted: data length 4 GB is clamped to the file", big != nil and audio_info(big)["frames"] <= 1000)
+    let cut = au_crafted([], 600)
+    t = test_true(t, "crafted: truncated data loads what is there", cut != nil and audio_info(cut)["frames"] == 278)
+    t = test_nil(t, "crafted: truncated inside the header", au_crafted([], 30))
+    t = test_nil(t, "crafted: RIFF but not WAVE", au_crafted([[8, 88, 88, 88, 88]], 0))
+
+    # ── free: slots and memory are really released ────────────────────
+    let ok_all = true
+    for i in range(400):
+        let tmp = audio_new(5.0, 44100, 2)
+        if tmp == nil:
+            ok_all = false
+            break
+        audio_free(tmp)
+    t = test_true(t, "free: 400 create/free cycles never run out of slots or memory", ok_all)
+    return t

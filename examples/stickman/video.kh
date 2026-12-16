@@ -39,3 +39,9 @@ fn video_concat(dir, names, out_path):
     let r = exec(args, {"timeout_s": 600})
     remove_file(dir + "/segments.txt")
     return r
+
+# Video + audio -> one MP4 (the video stream is copied, the audio is encoded as AAC).
+fn video_mux(video_path, audio_path, out_path):
+    let args = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", video_path, "-i", audio_path,
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", out_path]
+    return exec(args, {"timeout_s": 600})

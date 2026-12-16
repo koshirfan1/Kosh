@@ -6,7 +6,7 @@ let RENDER_FAR = [86, 90, 110]
 fn render_limb(img, p, q, thick, col):
     canvas_line(img, p[0], p[1], q[0], q[1], thick, col[0], col[1], col[2])
 
-fn render_figure(img, j, thick):
+fn render_figure(img, j, thick, mouth):
     let sc = j["sc"]
     let f = j["facing"]
     # far limbs first (lighter => depth)
@@ -29,7 +29,10 @@ fn render_figure(img, j, thick):
     canvas_circle(img, hx, hy, hr, RENDER_INK[0], RENDER_INK[1], RENDER_INK[2])
     canvas_circle(img, hx, hy, hr - thick * 0.55, 252, 250, 244)
     canvas_circle(img, hx + f * hr * 0.42, hy - hr * 0.12, hr * 0.12 + 0.6, 24, 26, 38)
-    canvas_line(img, hx + f * hr * 0.15, hy + hr * 0.42, hx + f * hr * 0.6, hy + hr * 0.38, 1.6, 24, 26, 38)
+    if mouth < 0.07:
+        canvas_line(img, hx + f * hr * 0.15, hy + hr * 0.42, hx + f * hr * 0.6, hy + hr * 0.38, 1.6, 24, 26, 38)
+    else:
+        canvas_ellipse(img, hx + f * hr * 0.40, hy + hr * 0.42, hr * 0.20, hr * (0.05 + 0.22 * mouth), 24, 26, 38)
 
 # Everything needed to draw frames: the static layers and fonts, built once.
 fn render_setup(rw, rh, ground_y, sc):
@@ -42,6 +45,7 @@ fn render_setup(rw, rh, ground_y, sc):
     ctx["land"] = scene_make_land(rw, rh, ground_y, sc)
     ctx["frame"] = vision_new(rw, rh, 3)
     ctx["font"] = scene_load_font(scene_fonts_regular())
+    ctx["voice"] = nil              # narration track (mono buffer); drives the mouth when set
     ctx["font_bold"] = scene_load_font(scene_fonts_bold())
     if ctx["font_bold"] == nil:
         ctx["font_bold"] = ctx["font"]
@@ -60,7 +64,10 @@ fn render_frame(ctx, tl, t, frame_no, title):
     canvas_blit(img, ctx["land"], 0, 0)
     let j = rig_solve(st["pose"], st["x"], ground_y, st["face"], sc)
     scene_shadow(img, st["x"], ground_y, st["pose"]["lift"], sc)
-    render_figure(img, j, 6.4 * sc)
+    let mouth = 0
+    if ctx["voice"] != nil:
+        mouth = min(1, audio_rms(ctx["voice"], t - 0.025, 0.05) * 4.5)
+    render_figure(img, j, 6.4 * sc, mouth)
     canvas_vignette(img, 0.32)
     if title != "" and ctx["font_bold"] != nil:
         scene_title(img, w, ctx["font_bold"], title, 52)

@@ -1,0 +1,243 @@
+# voice.kh — text to speech through whatever engine is available, with an on-disk cache.
+#
+# Pick the engine with the STICKMAN_VOICE environment variable ("provider" or "provider:voice"):
+#
+#   espeak:en-us              offline, free (espeak-ng on PATH)             - Linux / macOS / Windows
+#   say:Samantha              the macOS built-in voice                      - macOS
+#   sapi:Microsoft Zira Desktop   the Windows built-in voices (System.Speech)  - Windows
+#   edge:en-US-AriaNeural     Microsoft Edge neural voices (pip install edge-tts, needs internet)
+#   openai:alloy              OpenAI speech API       (OPENAI_API_KEY, optional OPENAI_TTS_MODEL)
+#   elevenlabs:<voice_id>     ElevenLabs               (ELEVENLABS_API_KEY, optional ELEVENLABS_MODEL)
+#   off                       no narration (captions are still timed from the word count)
+#
+# Without STICKMAN_VOICE the first engine that works is used (see voice_detect()). Every result is
+# converted to a 44.1 kHz mono WAV with ffmpeg and cached by a hash of engine + voice + speed + text,
+# so re-rendering a project costs nothing and paid APIs are only called once per sentence.
+#
+# HTTP engines read OPENAI_BASE_URL / ELEVENLABS_BASE_URL, which is also how the tests point them at a mock server.
+
+let VOICE_RATE = 44100
+
+# keep only letters, digits, '-' and '_' (voice ids end up in a URL path)
+fn voice_clean_id(s):
+    let out = ""
+    for c in chars(s):
+        let o = ord(c)
+        if (o >= 48 and o <= 57) or (o >= 65 and o <= 90) or (o >= 97 and o <= 122) or o == 45 or o == 95:
+            out += c
+    return out
+
+fn voice_env(name):
+    let v = env_var(name)
+    if v == nil or v == "":
+        return nil
+    return v
+
+# "provider" or "provider:voice name"  ->  {provider, voice, speed}
+fn voice_config(spec, speed):
+    let parts = split(spec, ":")
+    let rest = ""
+    for i in range(1, len(parts)):
+        if i > 1:
+            rest += ":"
+        rest += parts[i]
+    return {"provider": parts[0], "voice": rest, "speed": speed}
+
+fn voice_program_works(argv):
+    let r = exec(argv, {"timeout_s": 20})
+    return r["ok"]
+
+# First engine that is usable on this machine, or nil.
+fn voice_detect():
+    if voice_env("ELEVENLABS_API_KEY") != nil and voice_env("ELEVENLABS_VOICE_ID") != nil:
+        return "elevenlabs:" + voice_env("ELEVENLABS_VOICE_ID")
+    if voice_env("OPENAI_API_KEY") != nil:
+        return "openai:alloy"
+    if voice_program_works(["edge-tts", "--version"]):
+        return "edge:en-US-AriaNeural"
+    if voice_env("OS") == "Windows_NT":
+        return "sapi"
+    if voice_program_works(["espeak-ng", "--version"]):
+        return "espeak:en-us"
+    if voice_program_works(["say", "-v", "?"]):
+        return "say"
+    return nil
+
+# ── engines: each writes some audio file to `raw` and returns {ok, error} ──────────────
+fn voice_fail(msg):
+    return {"ok": false, "error": msg}
+
+fn voice_engine_espeak(cfg, text, raw):
+    let v = cfg["voice"]
+    if v == "":
+        v = "en-us"
+    let wpm = floor(165 * cfg["speed"])
+    let r = exec(["espeak-ng", "-v", v, "-s", str(wpm), "-w", raw, "--", text], {"timeout_s": 120})
+    if not r["ok"]:
+        return voice_fail("espeak-ng failed: " + r["error"] + " " + r["stderr"])
+    return {"ok": true, "error": ""}
+
+fn voice_engine_say(cfg, text, raw):
+    let args = ["say", "-o", raw, "-r", str(floor(175 * cfg["speed"])), "-f", "-"]
+    if cfg["voice"] != "":
+        args = ["say", "-v", cfg["voice"], "-o", raw, "-r", str(floor(175 * cfg["speed"])), "-f", "-"]
+    let r = exec(args, {"timeout_s": 120, "stdin": text})
+    if not r["ok"]:
+        return voice_fail("say failed: " + r["error"] + " " + r["stderr"])
+    return {"ok": true, "error": ""}
+
+# The text travels on stdin, so quotes and symbols in it can never be parsed as PowerShell code.
+fn voice_engine_sapi(cfg, text, raw):
+    let script = "param($voice, $out, $rate)\n"
+    script += "Add-Type -AssemblyName System.Speech\n"
+    script += "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer\n"
+    script += "if ($voice -ne 'default') { try { $s.SelectVoice($voice) } catch { } }\n"
+    script += "$s.Rate = [int]$rate\n"
+    script += "$s.SetOutputToWaveFile($out)\n"
+    script += "$s.Speak([Console]::In.ReadToEnd())\n"
+    script += "$s.Dispose()\n"
+    let ps1 = raw + ".ps1"
+    write_file(ps1, script)
+    let voice = cfg["voice"]
+    if voice == "":
+        voice = "default"
+    let rate = floor((cfg["speed"] - 1) * 10)
+    if rate < -10:
+        rate = -10
+    if rate > 10:
+        rate = 10
+    let r = exec(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps1, voice, raw, str(rate)],
+        {"timeout_s": 120, "stdin": text})
+    remove_file(ps1)
+    if not r["ok"]:
+        return voice_fail("PowerShell speech failed: " + r["error"] + " " + r["stderr"])
+    return {"ok": true, "error": ""}
+
+fn voice_engine_edge(cfg, text, raw):
+    let v = cfg["voice"]
+    if v == "":
+        v = "en-US-AriaNeural"
+    let pct = floor((cfg["speed"] - 1) * 100)
+    let rate = str(pct)
+    if pct >= 0:
+        rate = "+" + rate
+    let r = exec(["edge-tts", "--voice", v, "--rate=" + rate + "%", "--text=" + text, "--write-media", raw], {"timeout_s": 120})
+    if not r["ok"]:
+        return voice_fail("edge-tts failed: " + r["error"] + " " + r["stderr"])
+    return {"ok": true, "error": ""}
+
+fn voice_engine_openai(cfg, text, raw):
+    let key = voice_env("OPENAI_API_KEY")
+    if key == nil:
+        return voice_fail("OPENAI_API_KEY is not set")
+    let base = voice_env("OPENAI_BASE_URL")
+    if base == nil:
+        base = "https://api.openai.com"
+    let model = voice_env("OPENAI_TTS_MODEL")
+    if model == nil:
+        model = "tts-1"
+    let v = voice_clean_id(cfg["voice"])
+    if v == "":
+        v = "alloy"
+    let body = json_encode({"model": model, "voice": v, "input": text, "response_format": "wav", "speed": cfg["speed"]})
+    let r = http_download(base + "/v1/audio/speech", raw, {"method": "POST", "body": body, "timeout_s": 180,
+        "headers": {"Authorization": "Bearer " + key, "Content-Type": "application/json"}})
+    if not r["ok"]:
+        return voice_fail("OpenAI speech request failed: " + r["error"])
+    return {"ok": true, "error": ""}
+
+fn voice_engine_elevenlabs(cfg, text, raw):
+    let key = voice_env("ELEVENLABS_API_KEY")
+    if key == nil:
+        return voice_fail("ELEVENLABS_API_KEY is not set")
+    let id = voice_clean_id(cfg["voice"])
+    if id == "":
+        return voice_fail("name a voice id: STICKMAN_VOICE=elevenlabs:<voice_id>")
+    let base = voice_env("ELEVENLABS_BASE_URL")
+    if base == nil:
+        base = "https://api.elevenlabs.io"
+    let model = voice_env("ELEVENLABS_MODEL")
+    if model == nil:
+        model = "eleven_multilingual_v2"
+    let body = json_encode({"text": text, "model_id": model})
+    let r = http_download(base + "/v1/text-to-speech/" + id + "?output_format=mp3_44100_128", raw,
+        {"method": "POST", "body": body, "timeout_s": 180,
+         "headers": {"xi-api-key": key, "Content-Type": "application/json", "Accept": "audio/mpeg"}})
+    if not r["ok"]:
+        return voice_fail("ElevenLabs request failed: " + r["error"])
+    return {"ok": true, "error": ""}
+
+fn voice_run_engine(cfg, text, raw):
+    let p = cfg["provider"]
+    if p == "espeak":
+        return voice_engine_espeak(cfg, text, raw)
+    if p == "say":
+        return voice_engine_say(cfg, text, raw)
+    if p == "sapi":
+        return voice_engine_sapi(cfg, text, raw)
+    if p == "edge":
+        return voice_engine_edge(cfg, text, raw)
+    if p == "openai":
+        return voice_engine_openai(cfg, text, raw)
+    if p == "elevenlabs":
+        return voice_engine_elevenlabs(cfg, text, raw)
+    return voice_fail("unknown voice engine '" + p + "'")
+
+# Anything -> 44.1 kHz mono 16-bit WAV (the format every other audio_* call here expects)
+fn voice_to_wav(raw, wav):
+    let r = exec(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", raw,
+        "-ar", str(VOICE_RATE), "-ac", "1", "-c:a", "pcm_s16le", wav], {"timeout_s": 120})
+    if not r["ok"]:
+        return voice_fail("ffmpeg could not convert the speech: " + r["error"] + " " + r["stderr"])
+    return {"ok": true, "error": ""}
+
+fn voice_cache_name(cfg, text):
+    return sha256(cfg["provider"] + "|" + cfg["voice"] + "|" + str(cfg["speed"]) + "|" + text)
+
+# Speech for `text` as an audio buffer: {ok, clip, cached, error}
+fn voice_clip(cfg, text, cache_dir):
+    make_dir(cache_dir)
+    let wav = cache_dir + "/" + voice_cache_name(cfg, text) + ".wav"
+    if file_exists(wav):
+        let c = audio_load(wav)
+        if c != nil:
+            return {"ok": true, "clip": c, "cached": true, "error": ""}
+    let raw = wav + ".raw"
+    let r = voice_run_engine(cfg, text, raw)
+    if not r["ok"]:
+        remove_file(raw)
+        return {"ok": false, "clip": nil, "cached": false, "error": r["error"]}
+    let w = voice_to_wav(raw, wav)
+    remove_file(raw)
+    if not w["ok"]:
+        return {"ok": false, "clip": nil, "cached": false, "error": w["error"]}
+    let c = audio_load(wav)
+    if c == nil:
+        remove_file(wav)
+        return {"ok": false, "clip": nil, "cached": false, "error": "the converted speech file could not be read"}
+    return {"ok": true, "clip": c, "cached": false, "error": ""}
+
+# rough duration when there is no voice: about 2.6 words per second
+fn voice_estimate(text):
+    let words = len(split(text, " "))
+    return max(1.0, words / 2.6)
+
+# Adds "clip" (audio buffer) and "audio_dur" (seconds) to every segment that has "say".
+# cfg == nil means "no narration": captions are still timed from the word count.
+fn voice_prepare(segs, cfg, cache_dir):
+    let out = []
+    for s in segs:
+        let seg = {}
+        for k in keys(s):
+            seg[k] = s[k]
+        if has(s, "say"):
+            seg["audio_dur"] = voice_estimate(s["say"])
+            if cfg != nil:
+                let r = voice_clip(cfg, s["say"], cache_dir)
+                if r["ok"]:
+                    seg["clip"] = r["clip"]
+                    seg["audio_dur"] = audio_info(r["clip"])["seconds"]
+                else:
+                    print "voice: " + r["error"]
+        out = push(out, seg)
+    return out

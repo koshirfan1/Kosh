@@ -6,6 +6,8 @@ let MOTION_BLEND   = 0.28      # seconds of cross-fade between actions
 let MOTION_SCALE   = 1.6       # figure scale the speeds below were tuned for; main.kh sets the real one
 let MOTION_WALK_V  = 190       # px / second
 let MOTION_RUN_V   = 430
+let MOTION_SAY_PAD = 0.4       # seconds added after narration (0.15 lead-in + 0.25 tail)
+let MOTION_SAY_LEAD = 0.15     # narration starts this long after its segment
 
 fn ease(t):
     if t < 0:
@@ -100,14 +102,36 @@ fn motion_jump(lt, dur):
         p["lean"] = 0.15 * k
     return p
 
+# distance (px) the figure travels per full gait cycle; shared by the pose and the footstep sounds
+fn motion_cycle_len(act):
+    if act == "run":
+        return 470 * MOTION_SCALE / 1.6
+    return 330 * MOTION_SCALE / 1.6
+
+# Times (seconds from the start of the whole timeline) at which a foot meets the ground:
+# the leading leg is furthest forward a quarter cycle in, then every half cycle.
+fn motion_step_times(seg):
+    let out = []
+    if seg["act"] != "walk" and seg["act"] != "run":
+        return out
+    let dist = abs(seg["x1"] - seg["x0"])
+    if dist < 1:
+        return out
+    let c = motion_cycle_len(seg["act"])
+    let d = c * 0.25
+    while d < dist:
+        out = push(out, seg["t0"] + seg["dur"] * d / dist)
+        d += c * 0.5
+    return out
+
 # Pose of segment `seg` after `lt` seconds. `dist` = distance walked so far.
 fn motion_pose(seg, lt):
     let act = seg["act"]
     if act == "walk":
-        let phi = 6.2831853 * (abs(seg["x1"] - seg["x0"]) * (lt / seg["dur"])) / (330 * MOTION_SCALE / 1.6)
+        let phi = 6.2831853 * (abs(seg["x1"] - seg["x0"]) * (lt / seg["dur"])) / motion_cycle_len("walk")
         return motion_gait(phi, 0.52, 0.85, 0.07, 0.50, 0.35, 5)
     if act == "run":
-        let phi = 6.2831853 * (abs(seg["x1"] - seg["x0"]) * (lt / seg["dur"])) / (470 * MOTION_SCALE / 1.6)
+        let phi = 6.2831853 * (abs(seg["x1"] - seg["x0"]) * (lt / seg["dur"])) / motion_cycle_len("run")
         return motion_gait(phi, 0.95, 1.5, 0.28, 0.95, 1.5, 16)
     if act == "wave":
         return motion_wave(lt)
@@ -147,6 +171,10 @@ fn timeline_build(segs, start_x):
                 seg["x1"] = x + s["dx"]
             if not has(s, "dur"):
                 seg["dur"] = 1.0
+        if has(s, "audio_dur"):
+            seg["dur"] = max(seg["dur"], s["audio_dur"] + MOTION_SAY_PAD)
+        if has(s, "say") and not has(s, "caption"):
+            seg["caption"] = s["say"]
         seg["face"] = face
         t = t + seg["dur"]
         seg["t1"] = t

@@ -79,6 +79,7 @@ SRCS = \
     src/requests_lib.c  \
     src/ext_lib.c       \
     src/canvas_lib.c    \
+    src/audio_lib.c     \
     src/net_lib.c       \
     src/mqtt_lib.c      \
     src/webi_ws.c       \

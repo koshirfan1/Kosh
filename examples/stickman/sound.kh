@@ -1,0 +1,107 @@
+# sound.kh — sound effects and background music, synthesised with the native audio_* functions.
+# Nothing here is a sample: every sound is a few tones and bursts of filtered noise.
+
+# one footstep: a soft filtered-noise tick plus a low thump (stereo, centre)
+fn sound_step(buf, t, seed, vol):
+    audio_noise(buf, t, 0.07, 0.30 * vol, {"lowpass": 1100, "attack": 0.002, "release": 0.05, "seed": seed})
+    audio_tone(buf, t, 0.09, 120, 0.16 * vol, {"freq_end": 70, "attack": 0.002, "release": 0.07})
+
+# take-off: a rising whoosh
+fn sound_jump(buf, t, vol):
+    audio_noise(buf, t, 0.45, 0.22 * vol, {"color": "pink", "lowpass": 500, "lowpass_end": 3600, "attack": 0.05, "release": 0.25, "seed": 11})
+    audio_tone(buf, t, 0.30, 220, 0.07 * vol, {"freq_end": 560, "attack": 0.02, "release": 0.15})
+
+# landing: a low thud with a bit of dust
+fn sound_land(buf, t, vol):
+    audio_tone(buf, t, 0.22, 150, 0.55 * vol, {"freq_end": 45, "attack": 0.002, "release": 0.16})
+    audio_noise(buf, t, 0.12, 0.28 * vol, {"lowpass": 700, "attack": 0.001, "release": 0.09, "seed": 23})
+
+# a friendly two-note chime
+fn sound_chime(buf, t, vol):
+    audio_tone(buf, t, 0.5, 880, 0.12 * vol, {"attack": 0.004, "release": 0.4})
+    audio_tone(buf, t + 0.12, 0.6, 1318.5, 0.10 * vol, {"attack": 0.004, "release": 0.5})
+
+# Am - F - C - G pad with a plucked arpeggio, 3 s per chord, stereo.
+fn sound_music(total, vol):
+    let m = audio_new(total, 44100, 2)
+    let chords = [
+        {"root": 110.0, "notes": [220.0, 261.63, 329.63]},
+        {"root": 87.31, "notes": [174.61, 220.0, 261.63]},
+        {"root": 130.81, "notes": [196.0, 261.63, 329.63]},
+        {"root": 98.0, "notes": [196.0, 246.94, 293.66]}
+    ]
+    let order = [0, 1, 2, 1, 2, 1]
+    let bar = 3.0
+    let bars = ceil(total / bar)
+    for i in range(bars):
+        let c = chords[i % 4]
+        let t = i * bar
+        audio_tone(m, t, bar + 0.6, c["root"], 0.10 * vol, {"attack": 0.15, "release": 0.6})
+        for j in range(3):
+            audio_tone(m, t, bar + 0.6, c["notes"][j], 0.045 * vol,
+                {"wave": "triangle", "attack": 0.5, "release": 0.8, "pan": (j - 1) * 0.4})
+        for k in range(6):
+            let f = c["notes"][order[k]] * 2
+            audio_tone(m, t + k * 0.5, 0.7, f, 0.05 * vol,
+                {"attack": 0.004, "release": 0.5, "pan": (k % 2) * 0.6 - 0.3})
+    audio_lowpass(m, 3500)
+    audio_echo(m, 0.375, 0.35, 0.3)
+    return m
+
+# Gain curve that dips under each narrated stretch: intervals = [[start, end], ...] in time order.
+fn sound_duck_points(intervals, duck):
+    let pts = [[0.0, 1.0]]
+    let last = 0.0
+    for iv in intervals:
+        let a = max(last, iv[0] - 0.25)
+        pts = push(pts, [a, 1.0])
+        last = a
+        let b = max(last, iv[0])
+        pts = push(pts, [b, duck])
+        last = b
+        let c = max(last, iv[1])
+        pts = push(pts, [c, duck])
+        last = c
+        let d = last + 0.5
+        pts = push(pts, [d, 1.0])
+        last = d
+    return pts
+
+# The whole soundtrack for a timeline: narration (from each segment's "clip"), footsteps, jump and landing
+# sounds, and music that ducks under the voice. Returns {master (stereo), voice (mono narration track, or nil)}.
+fn sound_soundtrack(tl):
+    let total = tl["total"] + 0.6
+    let voice = audio_new(total, 44100, 1)
+    let sfx = audio_new(total, 44100, 2)
+    let intervals = []
+    let seed = 1
+    for seg in tl["segs"]:
+        if has(seg, "clip"):
+            let at = seg["t0"] + MOTION_SAY_LEAD
+            audio_mix(voice, seg["clip"], at)
+            intervals = push(intervals, [at, at + audio_info(seg["clip"])["seconds"]])
+        let vol = 1.0
+        if seg["act"] == "run":
+            vol = 1.3
+        for st in motion_step_times(seg):
+            seed += 1
+            sound_step(sfx, st, seed, vol)
+        if seg["act"] == "jump":
+            sound_jump(sfx, seg["t0"] + 0.18 * seg["dur"], 1.0)
+            sound_land(sfx, seg["t0"] + 0.82 * seg["dur"], 1.0)
+    let music = sound_music(total, 1.0)
+    if len(intervals) > 0:
+        audio_envelope(music, sound_duck_points(intervals, 0.35))
+        audio_normalize(voice, 0.9)
+    let master = audio_new(total, 44100, 2)
+    audio_mix(master, music, 0)
+    audio_mix(master, sfx, 0)
+    audio_mix(master, voice, 0, 1.0)
+    audio_free(music)
+    audio_free(sfx)
+    audio_normalize(master, 0.92)
+    audio_fade(master, 0.05, 0.8)
+    if len(intervals) == 0:
+        audio_free(voice)
+        voice = nil
+    return {"master": master, "voice": voice}

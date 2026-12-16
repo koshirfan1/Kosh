@@ -1,0 +1,157 @@
+# tests/fuzz/fuzz_audio.kh — hammer every audio_* function with extreme and mistyped arguments, and feed
+# audio_load() truncated, bit-flipped and lying WAV files. Invalid calls must print a "Runtime error"
+# (or return nil) and carry on; nothing may crash, hang or read out of bounds.
+#
+#   kosh tests/fuzz/fuzz_audio.kh [seed] [iterations]
+let seed = 12345
+let iterations = 3000
+if len(argv) > 0:
+    seed = num(argv[0])
+if len(argv) > 1:
+    iterations = num(argv[1])
+let initial_seed = seed
+
+fn rnd():
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return seed / 2147483648
+
+let pool = [0, 0, 1, -1, 0.5, 2, 3, 0.05, 0.1, 7.25, 37, 100, 255, 440, 1000, 22050, 44100, 96000, 192000, 7999, 192001, -1000000, 1000000, 1000000000, 0.000000001, 10 ** 300, -(10 ** 300), 10 ** 400, "x", nil, true, [1, 2], {"a": 1}]
+fn pick():
+    return pool[floor(rnd() * len(pool))]
+fn fnum():
+    let v = pick()
+    if type(v) == "number":
+        return v
+    return floor(rnd() * 50) / 10
+fn small():
+    return floor(rnd() * 400) / 100 - 0.5
+fn maybe_bad(v):
+    if rnd() < 0.04:
+        return pick()
+    return v
+fn freq():
+    if rnd() < 0.5:
+        return 20 + floor(rnd() * 9000)
+    return fnum()
+
+fn pick_bits():
+    if rnd() < 0.5:
+        return 16
+    return 32
+
+fn pick_rate():
+    if rnd() < 0.7:
+        return [8000, 22050, 44100, 48000, 96000][floor(rnd() * 5)]
+    return fnum()
+
+let bufs = []
+fn fresh():
+    let rates = [8000, 22050, 44100, 48000, 192000]
+    let b = audio_new(0.05 + rnd() * 0.2, rates[floor(rnd() * 5)], 1 + floor(rnd() * 2))
+    return b
+for i in range(6):
+    bufs = push(bufs, fresh())
+fn some():
+    return bufs[floor(rnd() * len(bufs))]
+
+fn points():
+    let n = floor(rnd() * 7)
+    if rnd() < 0.03:
+        n = 5000
+    let a = []
+    let tt = 0
+    for i in range(n):
+        tt += rnd() * 0.05
+        if rnd() < 0.8:
+            a = push(a, [tt, rnd() * 2])
+        else:
+            a = push(a, [fnum(), fnum()])
+    return a
+
+let waves = ["sine", "square", "saw", "triangle", "nope", nil]
+let colors = ["white", "pink", "brown", "nope", nil]
+
+# ── WAV mutation: start from a valid file, damage it, load it ─────────
+fn wav_mutation(n):
+    let base = audio_new(0.02, 22050, 1 + floor(rnd() * 2))
+    audio_tone(base, 0, 0.02, 440, 0.5)
+    audio_save(base, "tests/fixtures/_fz.wav", pick_bits())
+    let bytes = read_bytes("tests/fixtures/_fz.wav")
+    audio_free(base)
+    let flips = 1 + floor(rnd() * 6)
+    for i in range(flips):
+        let pos = floor(rnd() * len(bytes))
+        if rnd() < 0.6:
+            pos = floor(rnd() * 44)                   # the header is where the interesting bugs live
+        bytes[pos] = floor(rnd() * 256)
+    if rnd() < 0.5:
+        let cut = floor(rnd() * len(bytes))
+        let shorter = []
+        for i in range(cut):
+            shorter = push(shorter, bytes[i])
+        bytes = shorter
+    write_bytes("tests/fixtures/_fz.wav", bytes)
+    let l = audio_load("tests/fixtures/_fz.wav")
+    if l != nil:
+        audio_peak(l)
+        audio_free(l)
+
+for it in range(iterations):
+    let k = floor(rnd() * 22)
+    let b = some()
+    if k == 0:
+        audio_tone(b, maybe_bad(small()), maybe_bad(small()), freq(), maybe_bad(rnd() * 2), {"wave": waves[floor(rnd() * 6)], "attack": maybe_bad(small() / 10), "release": maybe_bad(small() / 10), "freq_end": freq(), "pan": maybe_bad(rnd() * 3 - 1.5)})
+    elif k == 1:
+        audio_noise(b, maybe_bad(small()), maybe_bad(small()), maybe_bad(rnd()), {"color": colors[floor(rnd() * 5)], "lowpass": maybe_bad(freq()), "lowpass_end": freq(), "highpass": freq(), "seed": maybe_bad(fnum()), "pan": rnd() * 2 - 1})
+    elif k == 2:
+        audio_mix(b, some(), maybe_bad(small()), maybe_bad(rnd() * 2), maybe_bad(rnd() * 2 - 1))
+    elif k == 3:
+        audio_gain(b, maybe_bad(rnd() * 3), maybe_bad(small()), maybe_bad(small()))
+    elif k == 4:
+        audio_fade(b, maybe_bad(small()), maybe_bad(small()))
+    elif k == 5:
+        audio_envelope(b, maybe_bad(points()))
+    elif k == 6:
+        audio_normalize(b, maybe_bad(rnd() * 2))
+    elif k == 7:
+        audio_lowpass(b, maybe_bad(freq()))
+    elif k == 8:
+        audio_highpass(b, maybe_bad(freq()))
+    elif k == 9:
+        audio_echo(b, maybe_bad(rnd() * 0.1), maybe_bad(rnd()), maybe_bad(rnd()))
+    elif k == 10:
+        let r = audio_resample(b, maybe_bad(pick_rate()))
+        if r != nil:
+            audio_free(r)
+    elif k == 11:
+        let c = audio_copy(b, maybe_bad(small()), maybe_bad(small()))
+        if c != nil:
+            audio_free(c)
+    elif k == 12:
+        audio_info(b)
+    elif k == 13:
+        audio_peak(b, maybe_bad(small()), maybe_bad(small()))
+    elif k == 14:
+        audio_rms(b, maybe_bad(small()), maybe_bad(small()))
+    elif k == 15:
+        audio_samples(b, maybe_bad(floor(rnd() * 3000)), maybe_bad(floor(rnd() * 3000)), maybe_bad(floor(rnd() * 3)))
+    elif k == 16:
+        let n = audio_new(maybe_bad(rnd() * 0.5), maybe_bad(pick()), maybe_bad(1 + floor(rnd() * 2)))
+        if n != nil:
+            audio_free(n)
+    elif k == 17:
+        audio_save(b, "tests/fixtures/_fz_out.wav", maybe_bad(pick_bits()))
+    elif k == 18:
+        wav_mutation(it)
+    elif k == 19:
+        let idx = floor(rnd() * len(bufs))
+        audio_free(bufs[idx])
+        audio_info(bufs[idx])
+        bufs[idx] = fresh()
+    elif k == 20:
+        audio_load(maybe_bad("tests/fixtures/_fz_out.wav"))
+    else:
+        audio_tone(maybe_bad(b), 0, 0.01, 440, 0.1)
+remove_file("tests/fixtures/_fz.wav")
+remove_file("tests/fixtures/_fz_out.wav")
+print "fuzz_audio: survived " + str(iterations) + " random calls (seed=" + str(initial_seed) + ")"

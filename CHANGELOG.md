@@ -3,6 +3,52 @@
 Versions are `0.x` until the roadmap's 1.0 criteria are met (see
 `ROADMAP_STATUS_UPDATED.md`). Newest first.
 
+## v0.025.0 - 2026-12-16
+
+Native audio: float buffers, synthesis, mixing, effects and WAV files (`src/audio_lib.c`, documented in
+`docs/audio.md`), and a narrated, scored version of the stickman example. Requires v0.024.0. Nothing existing
+changes.
+
+### New builtins (20)
+- Buffers: `audio_new`, `audio_free`, `audio_copy`, `audio_info`, `audio_peak`, `audio_rms`, `audio_samples`.
+  Mono or stereo float32, 8 to 192 kHz; limits of 48 M samples per buffer, 160 M in total and 256 buffers.
+- Synthesis: `audio_tone` (sine, square, saw, triangle, exponential pitch sweeps, attack/release, pan) and
+  `audio_noise` (white, pink, brown, low-pass sweeps, high-pass, seeded so renders are reproducible).
+- Mixing and shaping: `audio_mix`, `audio_gain`, `audio_fade`, `audio_envelope` (gain curves for ducking),
+  `audio_normalize`, `audio_lowpass`, `audio_highpass`, `audio_echo`, `audio_resample`.
+- Files: `audio_load` (PCM 8/16/24/32-bit and float WAV; every size field is bounds-checked, so truncated and
+  lying headers give `nil`) and `audio_save` (16-bit PCM or 32-bit float).
+
+### Tests
+- New suite `tests/suites/audio.kh` (83 checks): tone frequency by zero-crossing count, waveform RMS values,
+  attack/release shape, placement and clipping, noise statistics and seeding, mixing, pan and channel
+  conversion, fade, envelope, normalise, filters and echo against known signals, resampling pitch, WAV round
+  trips (16-bit within one step, float exact), a 24-bit file made by ffmpeg, 12 hostile-header cases, and 400
+  create/free cycles to prove memory and slots are released.
+- New `tests/fuzz/fuzz_audio.kh [seed] [iterations]`: random extreme and mistyped calls to every function plus
+  truncated, bit-flipped and header-mutated WAV files fed to `audio_load`. Run before release with 6 seeds
+  under ASan + UBSan (`-fno-sanitize-recover`): clean. Wired into CI next to the canvas fuzzer.
+- New `tests/test_stickman.kh` (69 checks): narration lengthening segments, footstep times from the gait,
+  voice config and cache keys, the espeak engine, soundtrack mixing, frame rendering, caption wrapping, and an
+  ffmpeg segment/concat/mux round trip. Checks that need espeak-ng, a system font or ffmpeg are skipped when
+  those are missing.
+
+### Examples
+- `examples/stickman` is now a narrated film: `say` segments are spoken, the segment grows to fit the speech and
+  the sentence becomes a word-wrapped caption; the mouth opens with the voice level (`audio_rms`); footsteps
+  fall on the gait's foot strikes; take-off whoosh and landing thud; a generated Am-F-C-G music bed that ducks
+  under the voice; everything mixed, normalised and muxed as AAC. Voice engines: espeak-ng, macOS `say`,
+  Windows System.Speech, edge-tts, OpenAI and ElevenLabs, chosen with `STICKMAN_VOICE`, with an on-disk cache so
+  re-renders are free. The 23 s demo renders in about 20 s.
+- The espeak, OpenAI and ElevenLabs paths were run here (the two web engines against a mock server that verified
+  the method, URL, auth headers and JSON body, and the mp3/24 kHz responses). `say`, `sapi` and `edge` were not
+  run, and no live API was called.
+
+### Known limits
+- No speech recognition, so no word-level caption timing yet; no Urdu shaping (phase 6).
+- `audio_load` reads WAV only; use ffmpeg through `exec` for other formats.
+- Windows: compile-checked only for the new C file, as before.
+
 ## v0.024.0 - 2026-12-16
 
 Native 2D canvas: anti-aliased drawing, alpha compositing, sprites, effects and TrueType text for `vision_*`
