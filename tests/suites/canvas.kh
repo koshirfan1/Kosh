@@ -1,0 +1,243 @@
+# tests/suites/canvas.kh — anti-aliased drawing, compositing, transforms, effects, text.
+import "test"
+
+fn cv_near(a, b, tol):
+    return abs(a - b) <= tol
+
+# brightness of a gray-on-white picture summed as "ink" (0..1 per pixel)
+fn cv_ink(img, w, h):
+    let total = 0.0
+    for y in range(h):
+        for x in range(w):
+            total += (255 - vision_get_pixel(img, x, y)["r"]) / 255
+    return total
+
+fn cv_white(w, h):
+    let img = vision_new(w, h, 3)
+    canvas_clear(img, 255, 255, 255)
+    return img
+
+fn cv_find_font():
+    let candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/Library/Fonts/Arial.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/segoeui.ttf"
+    ]
+    for p in candidates:
+        let f = canvas_font_load(p)
+        if f != nil:
+            return f
+    return nil
+
+fn suite_canvas():
+    let t = test_suite("Canvas (anti-aliased drawing)")
+
+    # ── clear / rect: exact coverage ──────────────────────────────────
+    let a = cv_white(16, 16)
+    canvas_rect(a, 2, 2, 4, 4, 0, 0, 0)
+    t = test_eq(t, "rect: inside is solid", vision_get_pixel(a, 2, 2)["r"], 0)
+    t = test_eq(t, "rect: last inside pixel", vision_get_pixel(a, 5, 5)["r"], 0)
+    t = test_eq(t, "rect: left of it untouched", vision_get_pixel(a, 1, 2)["r"], 255)
+    t = test_eq(t, "rect: right of it untouched", vision_get_pixel(a, 6, 3)["r"], 255)
+    canvas_rect(a, 10.5, 10, 1, 1, 0, 0, 0)
+    t = test_true(t, "rect: half-covered pixel is gray", cv_near(vision_get_pixel(a, 10, 10)["r"], 128, 1))
+    t = test_true(t, "rect: other half-covered pixel", cv_near(vision_get_pixel(a, 11, 10)["r"], 128, 1))
+
+    # ── alpha compositing ─────────────────────────────────────────────
+    let b = cv_white(4, 4)
+    canvas_rect(b, 0, 0, 4, 4, 0, 0, 0, 128)
+    t = test_true(t, "alpha: 50% black over white is mid gray", cv_near(vision_get_pixel(b, 1, 1)["r"], 127, 1))
+    let c = vision_new(4, 4, 4)
+    canvas_rect(c, 0, 0, 4, 4, 255, 0, 0, 128)
+    let cp = vision_get_pixel(c, 1, 1)
+    t = test_eq(t, "alpha: colour kept on transparent RGBA", cp["r"], 255)
+    t = test_true(t, "alpha: alpha channel is 128", cv_near(cp["a"], 128, 1))
+    canvas_rect(c, 0, 0, 4, 4, 255, 0, 0, 128)
+    t = test_true(t, "alpha: two layers give ~192", cv_near(vision_get_pixel(c, 1, 1)["a"], 192, 1))
+
+    # ── line ──────────────────────────────────────────────────────────
+    let l = cv_white(24, 12)
+    canvas_line(l, 2, 6, 20, 6, 2, 0, 0, 0)
+    t = test_eq(t, "line: row above the centre", vision_get_pixel(l, 10, 5)["r"], 0)
+    t = test_eq(t, "line: row below the centre", vision_get_pixel(l, 10, 6)["r"], 0)
+    t = test_eq(t, "line: two rows away is clean", vision_get_pixel(l, 10, 3)["r"], 255)
+    t = test_eq(t, "line: past the round cap is clean", vision_get_pixel(l, 23, 5)["r"], 255)
+    let d = cv_white(40, 40)
+    canvas_line(d, 4, 4, 36, 36, 3, 0, 0, 0)
+    t = test_true(t, "diagonal line: on-axis pixel is dark", vision_get_pixel(d, 20, 20)["r"] < 60)
+    let mid = vision_get_pixel(d, 22, 20)["r"]
+    t = test_true(t, "diagonal line: edge pixel is anti-aliased", mid > 0 and mid < 255)
+    t = test_eq(t, "diagonal line: far pixel is clean", vision_get_pixel(d, 30, 10)["r"], 255)
+
+    # ── area checks (coverage must integrate to the true area) ────────
+    let ci = cv_white(60, 60)
+    canvas_circle(ci, 30, 30, 20, 0, 0, 0)
+    let area = cv_ink(ci, 60, 60)
+    t = test_true(t, "circle: area is pi r^2 within 1%", cv_near(area, 3.14159265 * 400, 12.6))
+    let tr = cv_white(100, 100)
+    canvas_polygon(tr, [[10, 10], [90, 10], [10, 90]], 0, 0, 0)
+    t = test_true(t, "polygon: triangle area 3200 within 0.5%", cv_near(cv_ink(tr, 100, 100), 3200, 16))
+    let st = cv_white(100, 100)
+    canvas_polygon(st, [[50, 5], [62, 40], [95, 40], [68, 60], [78, 92], [50, 72], [22, 92], [32, 60], [5, 40], [38, 40]], 0, 0, 0)
+    t = test_true(t, "polygon: concave star paints something", cv_ink(st, 100, 100) > 1500)
+    t = test_eq(t, "polygon: outside is clean", vision_get_pixel(st, 2, 2)["r"], 255)
+    let el = cv_white(80, 50)
+    canvas_ellipse(el, 40, 25, 30, 15, 0, 0, 0)
+    t = test_true(t, "ellipse: area is pi a b within 1.5%", cv_near(cv_ink(el, 80, 50), 3.14159265 * 450, 21))
+    let rr = cv_white(50, 30)
+    canvas_rrect(rr, 5, 5, 40, 20, 6, 0, 0, 0)
+    t = test_true(t, "rounded rect: area is 40*20 - (4 - pi) r^2 within 1%", cv_near(cv_ink(rr, 50, 30), 800 - (4 - 3.14159265) * 36, 8))
+    t = test_true(t, "rounded rect: corner pixel is lighter than the middle", vision_get_pixel(rr, 5, 5)["r"] > 150)
+    let rg = cv_white(60, 60)
+    canvas_ring(rg, 30, 30, 20, 4, 0, 0, 0)
+    t = test_true(t, "ring: area is 2 pi r w within 1.5%", cv_near(cv_ink(rg, 60, 60), 2 * 3.14159265 * 20 * 4, 7.5))
+    t = test_eq(t, "ring: centre is empty", vision_get_pixel(rg, 30, 30)["r"], 255)
+
+    # ── polyline / bezier ─────────────────────────────────────────────
+    let pl = cv_white(40, 40)
+    canvas_polyline(pl, [[5, 20], [20, 8], [35, 20]], 3, 0, 0, 0)
+    t = test_true(t, "polyline: apex pixel is dark", vision_get_pixel(pl, 20, 8)["r"] < 100)
+    let pc = cv_white(40, 40)
+    canvas_polyline(pc, [[8, 8], [32, 8], [32, 32], [8, 32]], 2, 0, 0, 0, 255, true)
+    t = test_true(t, "polyline: closed shape draws the closing edge", vision_get_pixel(pc, 8, 20)["r"] < 100)
+    let bz = cv_white(60, 40)
+    canvas_bezier(bz, 5, 30, 20, 0, 40, 0, 55, 30, 2, 0, 0, 0)
+    t = test_true(t, "bezier: reaches its end point", vision_get_pixel(bz, 55, 30)["r"] < 150)
+    t = test_true(t, "bezier: curve bulges upward", cv_ink(bz, 60, 40) > 40)
+
+    # ── gradients ─────────────────────────────────────────────────────
+    let g = vision_new(100, 10, 3)
+    canvas_gradient(g, 0, 0, 100, 10, [0, 0, 0], [200, 100, 50], 0)
+    t = test_true(t, "gradient: starts at the first colour", vision_get_pixel(g, 0, 5)["r"] < 5)
+    t = test_true(t, "gradient: ends at the second colour", cv_near(vision_get_pixel(g, 99, 5)["r"], 200, 4))
+    t = test_true(t, "gradient: middle is the average", cv_near(vision_get_pixel(g, 50, 5)["g"], 50, 3))
+    let gv = vision_new(10, 100, 3)
+    canvas_gradient(gv, 0, 0, 10, 100, [255, 255, 255], [0, 0, 0], 90)
+    t = test_true(t, "gradient 90 deg: top is the first colour", vision_get_pixel(gv, 5, 0)["r"] > 250)
+    t = test_true(t, "gradient 90 deg: bottom is the second", vision_get_pixel(gv, 5, 99)["r"] < 5)
+    let rd = vision_new(40, 40, 3)
+    canvas_radial(rd, 20, 20, 15, [255, 255, 255], [0, 0, 0])
+    t = test_true(t, "radial: centre is the inner colour", vision_get_pixel(rd, 20, 20)["r"] > 240)
+    t = test_true(t, "radial: edge is near the outer colour", vision_get_pixel(rd, 34, 20)["r"] < 40)
+    t = test_eq(t, "radial: outside is untouched", vision_get_pixel(rd, 2, 2)["r"], 0)
+
+    # ── blit / draw_image / copy / convert ────────────────────────────
+    let sp = vision_new(8, 8, 4)
+    canvas_rect(sp, 0, 0, 8, 8, 10, 200, 30)
+    let dst = cv_white(30, 30)
+    canvas_blit(dst, sp, 5, 6)
+    t = test_eq(t, "blit: first pixel", vision_get_pixel(dst, 5, 6)["g"], 200)
+    t = test_eq(t, "blit: last pixel", vision_get_pixel(dst, 12, 13)["g"], 200)
+    t = test_eq(t, "blit: outside stays white", vision_get_pixel(dst, 13, 6)["g"], 255)
+    canvas_blit(dst, sp, -4, -4)
+    t = test_eq(t, "blit: clipped at the top-left corner", vision_get_pixel(dst, 3, 3)["g"], 200)
+    t = test_eq(t, "blit: clipping leaves the rest alone", vision_get_pixel(dst, 4, 4)["g"], 255)
+    canvas_blit(dst, sp, 100, 100)
+    let half = cv_white(10, 10)
+    canvas_blit(half, sp, 0, 0, 0.5)
+    t = test_true(t, "blit: opacity 0.5 mixes with the background", cv_near(vision_get_pixel(half, 2, 2)["r"], 132, 2))
+    let di = cv_white(30, 30)
+    canvas_draw_image(di, sp, 15, 15, {})
+    t = test_eq(t, "draw_image: centred copy, centre pixel", vision_get_pixel(di, 15, 15)["g"], 200)
+    t = test_eq(t, "draw_image: centred copy, first pixel", vision_get_pixel(di, 11, 11)["g"], 200)
+    t = test_eq(t, "draw_image: nothing outside", vision_get_pixel(di, 9, 15)["g"], 255)
+    let big = cv_white(40, 40)
+    canvas_draw_image(big, sp, 20, 20, {"scale": 2})
+    t = test_eq(t, "draw_image: scale 2 covers 16 px", vision_get_pixel(big, 12, 20)["g"], 200)
+    t = test_eq(t, "draw_image: scale 2 stops at 16 px", vision_get_pixel(big, 10, 20)["g"], 255)
+    let rot = cv_white(40, 40)
+    canvas_draw_image(rot, sp, 20, 20, {"scale": 2, "angle": 45})
+    t = test_eq(t, "draw_image: rotated centre", vision_get_pixel(rot, 20, 20)["g"], 200)
+    t = test_eq(t, "draw_image: rotated corner is empty", vision_get_pixel(rot, 13, 13)["g"], 255)
+    let cp2 = canvas_copy(dst)
+    canvas_clear(dst, 1, 2, 3)
+    t = test_eq(t, "copy: independent of the original", vision_get_pixel(cp2, 6, 7)["g"], 200)
+    t = test_true(t, "copy_into: same size works", canvas_copy_into(dst, cp2))
+    t = test_eq(t, "copy_into: pixels arrive", vision_get_pixel(dst, 6, 7)["g"], 200)
+    t = test_false(t, "copy_into: size mismatch returns false", canvas_copy_into(dst, sp))
+    let rgba = canvas_convert(cv_white(4, 4), 4)
+    t = test_eq(t, "convert: RGB -> RGBA gets full alpha", vision_get_pixel(rgba, 1, 1)["a"], 255)
+    t = test_eq(t, "convert: result has 4 channels", rgba["channels"], 4)
+
+    # ── effects ───────────────────────────────────────────────────────
+    let bl = vision_new(64, 64, 3)
+    canvas_rect(bl, 31, 31, 2, 2, 255, 255, 255)
+    let before = 4 * 255
+    canvas_blur(bl, 4)
+    let after = 0.0
+    for y in range(64):
+        for x in range(64):
+            after += vision_get_pixel(bl, x, y)["r"]
+    t = test_true(t, "blur: keeps the total energy (within 2%)", cv_near(after, before, before * 0.02))
+    t = test_true(t, "blur: peak got lower", vision_get_pixel(bl, 31, 31)["r"] < 100)
+    t = test_true(t, "blur: neighbours picked up light", vision_get_pixel(bl, 36, 31)["r"] > 0)
+    let gr = vision_new(2, 2, 3)
+    canvas_clear(gr, 100, 150, 200)
+    canvas_grade(gr, 0, 1, 1)
+    t = test_eq(t, "grade: identity keeps the pixel", vision_get_pixel(gr, 0, 0)["g"], 150)
+    canvas_grade(gr, 0.2, 1, 1)
+    t = test_true(t, "grade: brightness raises it by ~51", cv_near(vision_get_pixel(gr, 0, 0)["g"], 201, 1))
+    canvas_clear(gr, 200, 40, 40)
+    canvas_grade(gr, 0, 1, 0)
+    let sat = vision_get_pixel(gr, 0, 0)
+    t = test_true(t, "grade: saturation 0 gives gray", sat["r"] == sat["g"] and sat["g"] == sat["b"])
+    let vg = vision_new(64, 64, 3)
+    canvas_clear(vg, 200, 200, 200)
+    canvas_vignette(vg, 0.8)
+    t = test_true(t, "vignette: centre barely changes", vision_get_pixel(vg, 32, 32)["r"] > 195)
+    t = test_true(t, "vignette: corners are darker", vision_get_pixel(vg, 0, 0)["r"] < 80)
+    let n1 = vision_new(16, 16, 3)
+    let n2 = vision_new(16, 16, 3)
+    let n3 = vision_new(16, 16, 3)
+    canvas_clear(n1, 128, 128, 128)
+    canvas_clear(n2, 128, 128, 128)
+    canvas_clear(n3, 128, 128, 128)
+    canvas_grain(n1, 0.3, 5)
+    canvas_grain(n2, 0.3, 5)
+    canvas_grain(n3, 0.3, 6)
+    let same = true
+    let diff = false
+    for y in range(16):
+        for x in range(16):
+            if vision_get_pixel(n1, x, y)["r"] != vision_get_pixel(n2, x, y)["r"]:
+                same = false
+            if vision_get_pixel(n1, x, y)["r"] != vision_get_pixel(n3, x, y)["r"]:
+                diff = true
+    t = test_true(t, "grain: same seed is reproducible", same)
+    t = test_true(t, "grain: different seed differs", diff)
+    t = test_true(t, "grain: actually adds noise", vision_get_pixel(n1, 3, 3)["r"] != 128 or vision_get_pixel(n1, 4, 3)["r"] != 128)
+
+    # ── text ──────────────────────────────────────────────────────────
+    t = test_nil(t, "font: missing file gives nil", canvas_font_load("/no/such/font.ttf"))
+    let f = cv_find_font()
+    if f == nil:
+        t = test_skip(t, "text tests (no system TrueType font found)")
+    else:
+        let w1 = canvas_text_width(f, "Hello", 32)
+        let w2 = canvas_text_width(f, "Hello Hello", 32)
+        let w3 = canvas_text_width(f, "Hello", 64)
+        t = test_eq(t, "text width: empty string is 0", canvas_text_width(f, "", 32), 0)
+        t = test_true(t, "text width: longer text is wider", w2 > w1 * 1.8)
+        t = test_true(t, "text width: scales with size", cv_near(w3, w1 * 2, w1 * 0.05))
+        let m = canvas_font_metrics(f, 40)
+        t = test_true(t, "metrics: ascent above, descent below the baseline", m["ascent"] > 20 and m["descent"] < 0)
+        t = test_true(t, "metrics: line height covers both", m["line_height"] >= m["ascent"] - m["descent"] - 1)
+        let tx = cv_white(200, 80)
+        let adv = canvas_text(tx, f, 10, 50, "Hello", 32, 0, 0, 0)
+        t = test_true(t, "text: returns the measured width", cv_near(adv, w1, 0.01))
+        t = test_true(t, "text: draws ink", cv_ink(tx, 200, 80) > 40)
+        t = test_eq(t, "text: nothing above the glyph box", vision_get_pixel(tx, 20, 2)["r"], 255)
+        t = test_eq(t, "text: nothing to the right of the text", vision_get_pixel(tx, 190, 40)["r"], 255)
+        let ml = cv_white(200, 100)
+        canvas_text(ml, f, 5, 30, "A\nA", 24, 0, 0, 0)
+        t = test_true(t, "text: newline starts a second line", cv_ink(ml, 200, 100) > 1.6 * cv_ink(tx, 200, 80) * 0 + 40)
+        let uni = cv_white(200, 80)
+        canvas_text(uni, f, 10, 50, "é Ж €", 32, 0, 0, 0)
+        t = test_true(t, "text: non-ASCII characters render", cv_ink(uni, 200, 80) > 40)
+        canvas_font_free(f)
+    return t

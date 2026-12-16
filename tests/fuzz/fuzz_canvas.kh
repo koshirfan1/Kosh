@@ -1,0 +1,112 @@
+# tests/fuzz/fuzz_canvas.kh — hammer every canvas_* function with extreme, tiny, huge and wrongly typed
+# arguments. Invalid calls must print a "Runtime error" and carry on; nothing may crash, hang or read
+# out of bounds (run it with a sanitizer build to check the last part).
+#
+#   kosh tests/fuzz/fuzz_canvas.kh [seed] [iterations]
+let seed = 12345
+let iterations = 4000
+if len(argv) > 0:
+    seed = num(argv[0])
+if len(argv) > 1:
+    iterations = num(argv[1])
+let initial_seed = seed
+fn rnd():
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return seed / 2147483648
+
+let pool = [0, 0, 1, -1, 0.5, 2, 3, 7.25, 37, 100, 255, 256, -255, 4096, 12345.678, 1000000, -1000000, 1000000000, -1000000000, 0.000000001, 10 ** 300, -(10 ** 300), 10 ** 400, "x", nil, true, [1, 2], {"a": 1}]
+fn pick():
+    return pool[floor(rnd() * len(pool))]
+fn fnum():
+    let v = pick()
+    if type(v) == "number":
+        return v
+    return floor(rnd() * 80)
+fn small():
+    return floor(rnd() * 90) - 10
+fn maybe_bad(v):
+    if rnd() < 0.04:
+        return pick()
+    return v
+fn pts():
+    let n = floor(rnd() * 9)
+    if rnd() < 0.03:
+        n = 3000
+    let a = []
+    for i in range(n):
+        if rnd() < 0.5:
+            a = push(a, [small(), small()])
+        else:
+            a = push(a, [fnum(), fnum()])
+    return a
+fn colr():
+    return [floor(rnd() * 300) - 20, floor(rnd() * 300) - 20, floor(rnd() * 300) - 20, floor(rnd() * 300) - 20]
+
+let imgs = [vision_new(37, 29, 4), vision_new(37, 29, 3), vision_new(37, 29, 1), vision_new(37, 29, 2), vision_new(1, 1, 4), vision_new(64, 3, 4)]
+let font = nil
+for p in ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/Library/Fonts/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf", "C:/Windows/Fonts/arial.ttf"]:
+    if font == nil:
+        font = canvas_font_load(p)
+print "font: " + str(font)
+let spr = vision_new(9, 7, 4)
+canvas_rect(spr, 0, 0, 9, 7, 200, 50, 50, 200)
+
+for it in range(iterations):
+    let im = imgs[floor(rnd() * len(imgs))]
+    let k = floor(rnd() * 24)
+    let c = colr()
+    let w = maybe_bad(fnum())
+    if rnd() < 0.5:
+        w = small()
+    if k == 0:
+        canvas_line(im, maybe_bad(fnum()), maybe_bad(fnum()), fnum(), fnum(), w, c[0], c[1], c[2], c[3])
+    elif k == 1:
+        canvas_polyline(im, maybe_bad(pts()), w, c[0], c[1], c[2], c[3], rnd() < 0.5)
+    elif k == 2:
+        canvas_bezier(im, fnum(), fnum(), fnum(), fnum(), fnum(), fnum(), fnum(), fnum(), w, c[0], c[1], c[2])
+    elif k == 3:
+        canvas_circle(im, fnum(), fnum(), w, c[0], c[1], c[2], c[3])
+    elif k == 4:
+        canvas_ring(im, fnum(), fnum(), fnum(), w, c[0], c[1], c[2])
+    elif k == 5:
+        canvas_ellipse(im, fnum(), fnum(), w, fnum(), c[0], c[1], c[2], c[3])
+    elif k == 6:
+        canvas_rect(im, fnum(), fnum(), w, fnum(), c[0], c[1], c[2], c[3])
+    elif k == 7:
+        canvas_rrect(im, fnum(), fnum(), w, fnum(), fnum(), c[0], c[1], c[2])
+    elif k == 8:
+        canvas_polygon(im, maybe_bad(pts()), c[0], c[1], c[2], c[3])
+    elif k == 9:
+        canvas_clear(im, c[0], c[1], c[2], c[3])
+    elif k == 10:
+        canvas_gradient(im, fnum(), fnum(), w, fnum(), c, colr(), fnum())
+    elif k == 11:
+        canvas_radial(im, fnum(), fnum(), w, c, colr())
+    elif k == 12:
+        canvas_blit(im, spr, fnum(), fnum(), rnd())
+    elif k == 13:
+        canvas_draw_image(im, spr, fnum(), fnum(), {"scale": maybe_bad(fnum()), "angle": fnum(), "opacity": rnd() * 2 - 0.5, "pivot_x": fnum(), "scale_x": 1 + rnd()})
+    elif k == 14:
+        canvas_blur(im, w)
+    elif k == 15:
+        canvas_grade(im, rnd() * 2 - 1, fnum(), fnum(), rnd() * 3)
+    elif k == 16:
+        canvas_grain(im, rnd(), fnum())
+    elif k == 17:
+        canvas_vignette(im, rnd() * 1.5, fnum())
+    elif k == 18:
+        canvas_text(im, font, fnum(), fnum(), "Héllo\nЖ €", maybe_bad(small() + 12), c[0], c[1], c[2])
+    elif k == 19:
+        canvas_text_width(font, "Héllo", w)
+    elif k == 20:
+        let cc = canvas_copy(im)
+        vision_free(cc)
+    elif k == 21:
+        let cv2 = canvas_convert(im, maybe_bad(1 + floor(rnd() * 4)))
+        if cv2 != nil:
+            vision_free(cv2)
+    elif k == 22:
+        canvas_copy_into(im, imgs[floor(rnd() * len(imgs))])
+    else:
+        canvas_font_metrics(font, w)
+print "fuzz_canvas: survived " + str(iterations) + " random calls (seed=" + str(initial_seed) + ")"

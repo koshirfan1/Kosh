@@ -3,6 +3,50 @@
 Versions are `0.x` until the roadmap's 1.0 criteria are met (see
 `ROADMAP_STATUS_UPDATED.md`). Newest first.
 
+## v0.024.0 - 2026-12-16
+
+Native 2D canvas: anti-aliased drawing, alpha compositing, sprites, effects and TrueType text for `vision_*`
+images (`src/canvas_lib.c`, documented in `docs/canvas.md`). Requires v0.023.0. Nothing existing changes:
+`vision_draw_*` keeps working; the new functions are all `canvas_*`.
+
+### New builtins (26)
+- Shapes: `canvas_line`, `canvas_polyline` (round joins, no double-blending), `canvas_bezier`, `canvas_circle`,
+  `canvas_ring`, `canvas_ellipse`, `canvas_rect`, `canvas_rrect`, `canvas_polygon` (non-zero winding, 8x
+  vertical sub-sampling with exact horizontal coverage). Optional alpha on every colour.
+- Fills: `canvas_clear`, `canvas_gradient` (any angle), `canvas_radial`.
+- Images: `canvas_blit`, `canvas_draw_image` (scale, rotate, flip, pivot, opacity, bilinear sampling with an exact
+  anti-aliased outline), `canvas_copy`, `canvas_copy_into`, `canvas_convert`.
+- Effects: `canvas_blur` (premultiplied-alpha Gaussian approximation), `canvas_grade`, `canvas_grain`,
+  `canvas_vignette`.
+- Text: `canvas_font_load`, `canvas_font_free`, `canvas_text`, `canvas_text_width`, `canvas_font_metrics`, backed by the
+  vendored `stb_truetype.h` v1.28 (public domain / MIT). UTF-8, newlines, sub-pixel positioning, `kern` kerning.
+- Works on 1, 2, 3 and 4 channel images; RGBA uses a proper "source over" operator.
+
+### Tests
+- New suite `tests/suites/canvas.kh` (80 checks; text checks are skipped when no system TrueType font exists):
+  coverage is verified against analytic areas (circle, ring, ellipse, rounded rectangle, triangle, all within
+  0.5 to 1.5 %), exact pixel edges for rectangles, lines and scaled sprites, alpha maths on RGB and RGBA,
+  gradients, blit clipping, blur energy conservation, grade/vignette/grain, and text measuring and drawing.
+- New `tests/fuzz/fuzz_canvas.kh [seed] [iterations]`: random calls with extreme, tiny, huge, non-finite and
+  mistyped arguments to every function. Wired into CI (Linux/macOS, Windows, and the ASan + UBSan job with
+  `-fno-sanitize-recover`). Run before release with 4 seeds x 6000 calls under ASan + UBSan: clean. A review pass
+  fixed unchecked double-to-int casts (`canvas_convert`, `canvas_gradient`, `canvas_blit`, `canvas_text`) and the
+  fuzzer found one more, a signed overflow in `canvas_grain`'s seed arithmetic.
+
+### Examples
+- `examples/stickman` now renders with the native canvas at the final 1280x720 size (no supersampling): gradient
+  sky with sun glow, blurred far hills, translucent clouds, soft shadows, real-font captions in rounded boxes,
+  vignette and film grain. Static layers are painted once and reused (`canvas_copy_into`, `canvas_blit`).
+  Frames are saved as BMP (about 30x faster than PNG) and encoded in 96-frame segments that are joined with
+  ffmpeg's concat demuxer, so temporary disk use stays below ~270 MB for any length. The 16 s demo now renders in
+  14 s (was 55 s) and is 0.6 MB (was 0.5 MB at lower quality).
+
+### Known limits
+- No complex-script shaping: Urdu/Arabic text is drawn in isolated letter forms (planned next, together with
+  bidirectional layout). OpenType `GPOS` kerning is ignored.
+- `canvas_draw_image` does not mip-map: shrinking a sprite by more than about 2x aliases.
+- The Windows build is compile-checked only for the new files, as before.
+
 ## v0.023.0 - 2026-12-11
 
 Language and runtime additions needed to build real tools (video, audio, file pipelines) in Kosh itself.

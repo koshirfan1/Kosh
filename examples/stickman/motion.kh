@@ -3,6 +3,7 @@
 # segments are blended, so there are no pops between actions.
 
 let MOTION_BLEND   = 0.28      # seconds of cross-fade between actions
+let MOTION_SCALE   = 1.6       # figure scale the speeds below were tuned for; main.kh sets the real one
 let MOTION_WALK_V  = 190       # px / second
 let MOTION_RUN_V   = 430
 
@@ -103,10 +104,10 @@ fn motion_jump(lt, dur):
 fn motion_pose(seg, lt):
     let act = seg["act"]
     if act == "walk":
-        let phi = 6.2831853 * (abs(seg["x1"] - seg["x0"]) * (lt / seg["dur"])) / 330
+        let phi = 6.2831853 * (abs(seg["x1"] - seg["x0"]) * (lt / seg["dur"])) / (330 * MOTION_SCALE / 1.6)
         return motion_gait(phi, 0.52, 0.85, 0.07, 0.50, 0.35, 5)
     if act == "run":
-        let phi = 6.2831853 * (abs(seg["x1"] - seg["x0"]) * (lt / seg["dur"])) / 470
+        let phi = 6.2831853 * (abs(seg["x1"] - seg["x0"]) * (lt / seg["dur"])) / (470 * MOTION_SCALE / 1.6)
         return motion_gait(phi, 0.95, 1.5, 0.28, 0.95, 1.5, 16)
     if act == "wave":
         return motion_wave(lt)
@@ -130,9 +131,9 @@ fn timeline_build(segs, start_x):
         seg["t0"] = t
         seg["x0"] = x
         if s["act"] == "walk" or s["act"] == "run":
-            let v = MOTION_WALK_V
+            let v = MOTION_WALK_V * (MOTION_SCALE / 1.6)
             if s["act"] == "run":
-                v = MOTION_RUN_V
+                v = MOTION_RUN_V * (MOTION_SCALE / 1.6)
             let dist = abs(s["to"] - x)
             if s["to"] < x:
                 face = -1

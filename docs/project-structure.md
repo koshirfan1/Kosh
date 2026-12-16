@@ -47,12 +47,13 @@ requests_lib, net                 # native HTTP client
 webi_lib                          # native HTTP server, MIME table, path-safe file resolution, rate limiter, DNS helpers
 sqlite_lib                        # real libsqlite3 bridge (needs libsqlite3-dev)
 vision_lib / vision_cv / vision_cascade / vision_font   # image I/O, filters, Haar-cascade detection
+canvas_lib                        # anti-aliased 2D drawing, alpha, gradients, sprites, blur/grade/grain, TrueType text
 tensor_lib                        # Tensor type with autograd
 crypto_lib, crypto_aead           # SHA-256/HMAC/PBKDF2/HKDF, ChaCha20-Poly1305, X25519
 ocr_lib                           # Tesseract bridge (opt-in: make OCR=1)
 llm_lib                           # llama.cpp bridge (opt-in: make LLM=1)
 int8array_lib                     # int8 arrays for quantization
-stb_image*.h                      # vendored stb libraries
+stb_image*.h, stb_truetype.h      # vendored stb libraries (public domain / MIT, Sean Barrett)
 main.c / main_vm.c / main_wasm.c  # entry points (native, VM-only, browser)
 kh.c                              # the package manager CLI
 ```

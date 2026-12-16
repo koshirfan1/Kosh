@@ -84,6 +84,7 @@ int main(int argc, char *argv[]) {
     datetime_register_all_vm(&vm);
     requests_register_all_vm(&vm);
     ext_register_all_vm(&vm);
+    canvas_register_all_vm(&vm);
     mqtt_register_all_vm(&vm);
     ws_register_natives_vm(&vm);
     webi_register_all_vm(&vm);

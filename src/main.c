@@ -32,6 +32,7 @@ static void enable_ansi(void) {}
 #include "compiler.h"
 #include "vm.h"
 #include "vision_lib.h"
+#include "canvas_lib.h"
 #include "vision_cv.h"
 #include "vision_cascade.h"
 #include "tensor_lib.h"
@@ -91,6 +92,7 @@ static void register_all_libraries(VM *vm) {
     datetime_register_all_vm(vm);
     requests_register_all_vm(vm);
     ext_register_all_vm(vm);
+    canvas_register_all_vm(vm);
     mqtt_register_all_vm(vm);
     ws_register_natives_vm(vm);
     webi_register_all_vm(vm);

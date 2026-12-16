@@ -1,5 +1,9 @@
-# scene.kh — background, props, shadow and captions (pure Kosh, drawn with the
-# vision_* natives). No alpha blending exists yet, so everything is flat colour.
+# scene.kh — the world: sky, sun glow, drifting clouds, hills, ground, shadow, captions.
+# Phase 2 version: everything uses the native anti-aliased canvas_* drawing with alpha.
+#
+# The static parts are painted ONCE: a sky image and an RGBA "land" layer (hills + ground,
+# transparent above the horizon). Each frame starts from a copy of the sky, adds clouds,
+# blits the land layer on top and then draws the figure.
 
 fn lerp(a, b, t):
     return a + (b - a) * t
@@ -7,56 +11,84 @@ fn lerp(a, b, t):
 fn scene_wrap(x, span):
     return x - floor(x / span) * span
 
+# ── fonts ───────────────────────────────────────────────────────────────
+fn scene_load_font(candidates):
+    for p in candidates:
+        let f = canvas_font_load(p)
+        if f != nil:
+            return f
+    return nil
+
+fn scene_fonts_regular():
+    return ["Roboto-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf", "/Library/Fonts/Arial.ttf",
+        "C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"]
+
+fn scene_fonts_bold():
+    return ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/Library/Fonts/Arial Bold.ttf",
+        "C:/Windows/Fonts/segoeuib.ttf", "C:/Windows/Fonts/arialbd.ttf"]
+
+# ── static layers ───────────────────────────────────────────────────────
+fn scene_make_sky(w, h, ground_y, sc):
+    let sky = vision_new(w, h, 3)
+    canvas_gradient(sky, 0, 0, w, ground_y, [64, 132, 226], [200, 228, 250], 90)
+    let sx = floor(w * 0.82)
+    let sy = floor(ground_y * 0.27)
+    canvas_radial(sky, sx, sy, 190 * sc / 1.3, [255, 244, 190, 210], [255, 244, 190, 0])
+    canvas_circle(sky, sx, sy, 46 * sc / 1.3, 255, 238, 160)
+    canvas_circle(sky, sx, sy, 36 * sc / 1.3, 255, 249, 205)
+    return sky
+
+fn scene_make_land(w, h, ground_y, sc):
+    let land = vision_new(w, h, 4)
+    # far hills are painted separately and softened for atmospheric depth
+    let far = vision_new(w, h, 4)
+    canvas_circle(far, w * 0.20, ground_y + 90 * sc, 250 * sc, 132, 184, 140)
+    canvas_circle(far, w * 0.72, ground_y + 140 * sc, 300 * sc, 120, 176, 132)
+    canvas_blur(far, 2.2)
+    canvas_blit(land, far, 0, 0)
+    vision_free(far)
+    canvas_circle(land, w * 0.55, ground_y + 190 * sc, 330 * sc, 98, 160, 104)
+    canvas_circle(land, w * 0.05, ground_y + 150 * sc, 240 * sc, 92, 152, 98)
+    canvas_gradient(land, 0, ground_y, w, h - ground_y, [108, 164, 90], [70, 120, 68], 90)
+    canvas_rect(land, 0, ground_y, w, 4 * sc / 1.3, 52, 96, 54)
+    return land
+
+# ── per-frame pieces ────────────────────────────────────────────────────
 fn scene_cloud(img, cx, cy, s):
-    vision_fill_circle(img, cx, cy, floor(34 * s), 255, 255, 255)
-    vision_fill_circle(img, cx + floor(38 * s), cy + floor(6 * s), floor(28 * s), 255, 255, 255)
-    vision_fill_circle(img, cx - floor(38 * s), cy + floor(8 * s), floor(26 * s), 255, 255, 255)
-    vision_fill_rect(img, cx - floor(38 * s), cy + floor(8 * s), floor(76 * s), floor(26 * s), 255, 255, 255)
+    canvas_circle(img, cx, cy, 34 * s, 255, 255, 255, 235)
+    canvas_circle(img, cx + 38 * s, cy + 7 * s, 27 * s, 255, 255, 255, 235)
+    canvas_circle(img, cx - 38 * s, cy + 9 * s, 25 * s, 255, 255, 255, 235)
+    canvas_rrect(img, cx - 62 * s, cy + 6 * s, 124 * s, 28 * s, 14 * s, 255, 255, 255, 235)
 
-fn scene_background(img, w, h, ground_y, t, sc):
-    # sky: 48 flat bands from top colour to horizon colour
-    let bands = 48
-    let bh = ceil(ground_y / bands)
-    for i in range(bands):
-        let k = i / (bands - 1)
-        vision_fill_rect(img, 0, i * bh, w, bh + 1,
-            floor(lerp(84, 196, k)), floor(lerp(150, 226, k)), floor(lerp(228, 250, k)))
-    # sun
-    vision_fill_circle(img, floor(w * 0.82), floor(ground_y * 0.28), floor(70 * sc), 255, 236, 150)
-    vision_fill_circle(img, floor(w * 0.82), floor(ground_y * 0.28), floor(52 * sc), 255, 246, 190)
-    # drifting clouds
-    let span = w + 500
-    scene_cloud(img, floor(scene_wrap(220 + t * 14, span)) - 250, floor(ground_y * 0.22), 1.7 * sc / 1.3)
-    scene_cloud(img, floor(scene_wrap(900 + t * 9, span)) - 250, floor(ground_y * 0.38), 1.3 * sc / 1.3)
-    scene_cloud(img, floor(scene_wrap(1500 + t * 18, span)) - 250, floor(ground_y * 0.16), 1.1 * sc / 1.3)
-    # far hills
-    vision_fill_circle(img, floor(w * 0.18), ground_y + floor(120 * sc), floor(330 * sc), 120, 176, 120)
-    vision_fill_circle(img, floor(w * 0.62), ground_y + floor(180 * sc), floor(400 * sc), 104, 164, 108)
-    # ground
-    vision_fill_rect(img, 0, ground_y, w, h - ground_y, 96, 150, 84)
-    vision_fill_rect(img, 0, ground_y, w, floor(6 * sc), 58, 100, 56)
+fn scene_clouds(img, w, ground_y, t, sc):
+    let span = w + 420
+    let k = sc / 1.3
+    scene_cloud(img, scene_wrap(140 + t * 14, span) - 210, ground_y * 0.22, 1.5 * k)
+    scene_cloud(img, scene_wrap(600 + t * 9, span) - 210, ground_y * 0.38, 1.1 * k)
+    scene_cloud(img, scene_wrap(980 + t * 18, span) - 210, ground_y * 0.15, 0.9 * k)
 
-# flat "ellipse" shadow built from a few bars; shrinks as the figure goes up
+# soft shadow: shrinks and fades as the figure leaves the ground
 fn scene_shadow(img, x, ground_y, lift, sc):
-    let k = 1 - min(0.7, lift / 400)
-    let rw = floor(70 * sc * k)
-    for i in range(5):
-        let ww = floor(rw * (1 - i * 0.17))
-        vision_fill_rect(img, floor(x) - ww, ground_y + floor(6 * sc) + i * floor(3 * sc),
-            ww * 2, floor(3 * sc) + 1, 70, 116, 66)
+    let k = 1 - min(0.65, lift / 420)
+    canvas_ellipse(img, x, ground_y + 8 * sc, 62 * sc * k, 8 * sc * k, 30, 70, 36, floor(95 * k))
 
-fn scene_caption(img, w, h, text, scale):
-    let cw = (5 + 1) * scale
-    let tw = len(text) * cw
-    let pad = 3 * scale
-    let x = floor((w - tw) / 2)
-    let y = h - 7 * scale - 5 * pad
-    vision_fill_rect(img, x - 2 * pad, y - pad, tw + 4 * pad, 7 * scale + 2 * pad, 28, 30, 44)
-    vision_draw_text(img, x, y, text, 255, 255, 255, scale)
+# translucent rounded caption box with TrueType text, centred at the bottom
+fn scene_caption(img, w, h, font, text, size):
+    let tw = canvas_text_width(font, text, size)
+    let padx = size * 0.9
+    let bh = size * 1.9
+    let bw = tw + 2 * padx
+    let bx = (w - bw) / 2
+    let by = h - bh - 34
+    canvas_rrect(img, bx, by, bw, bh, bh / 2, 18, 22, 38, 178)
+    canvas_text(img, font, bx + padx, by + bh / 2 + size * 0.34, text, size, 255, 255, 255)
 
-fn scene_title(img, w, text, scale):
-    let cw = (5 + 1) * scale
-    let tw = len(text) * cw
-    let x = floor((w - tw) / 2)
-    vision_draw_text(img, x + scale, 40 + scale, text, 40, 60, 90, scale)
-    vision_draw_text(img, x, 40, text, 255, 255, 255, scale)
+fn scene_title(img, w, font, text, size):
+    let tw = canvas_text_width(font, text, size)
+    let x = (w - tw) / 2
+    canvas_text(img, font, x + 2, 78 + 3, text, size, 20, 40, 90, 120)
+    canvas_text(img, font, x, 78, text, size, 255, 255, 255)

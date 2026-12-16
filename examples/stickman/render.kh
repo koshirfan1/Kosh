@@ -1,48 +1,70 @@
-# render.kh — draws one frame of the figure + scene.
+# render.kh — draws the figure and assembles one frame (native anti-aliased canvas).
 
-let RENDER_INK  = [24, 26, 38]
-let RENDER_FAR  = [78, 82, 100]
+let RENDER_INK = [24, 26, 38]
+let RENDER_FAR = [86, 90, 110]
 
-fn render_stroke(img, p, q, thick, col):
-    vision_draw_line(img, floor(p[0]), floor(p[1]), floor(q[0]), floor(q[1]), col[0], col[1], col[2], thick)
-    # round caps (the line brush itself is square)
-    vision_fill_circle(img, floor(p[0]), floor(p[1]), floor(thick / 2), col[0], col[1], col[2])
-    vision_fill_circle(img, floor(q[0]), floor(q[1]), floor(thick / 2), col[0], col[1], col[2])
+fn render_limb(img, p, q, thick, col):
+    canvas_line(img, p[0], p[1], q[0], q[1], thick, col[0], col[1], col[2])
 
 fn render_figure(img, j, thick):
     let sc = j["sc"]
     let f = j["facing"]
-    # far limbs first (right side, a bit lighter => depth)
-    render_stroke(img, j["shoulder"], j["re"], thick, RENDER_FAR)
-    render_stroke(img, j["re"], j["rh"], thick, RENDER_FAR)
-    render_stroke(img, j["pelvis"], j["rk"], thick, RENDER_FAR)
-    render_stroke(img, j["rk"], j["rf"], thick, RENDER_FAR)
+    # far limbs first (lighter => depth)
+    render_limb(img, j["shoulder"], j["re"], thick, RENDER_FAR)
+    render_limb(img, j["re"], j["rh"], thick, RENDER_FAR)
+    render_limb(img, j["pelvis"], j["rk"], thick, RENDER_FAR)
+    render_limb(img, j["rk"], j["rf"], thick, RENDER_FAR)
+    render_limb(img, j["rf"], [j["rf"][0] + f * 14 * sc, j["rf"][1]], thick, RENDER_FAR)
     # torso + near limbs
-    render_stroke(img, j["pelvis"], j["neck"], thick + 2, RENDER_INK)
-    render_stroke(img, j["pelvis"], j["lk"], thick, RENDER_INK)
-    render_stroke(img, j["lk"], j["lf"], thick, RENDER_INK)
-    render_stroke(img, j["shoulder"], j["le"], thick, RENDER_INK)
-    render_stroke(img, j["le"], j["lh"], thick, RENDER_INK)
-    # feet: short stroke toward the facing direction
-    render_stroke(img, j["lf"], [j["lf"][0] + f * 14 * sc, j["lf"][1]], thick, RENDER_INK)
-    render_stroke(img, j["rf"], [j["rf"][0] + f * 14 * sc, j["rf"][1]], thick, RENDER_FAR)
+    render_limb(img, j["pelvis"], j["neck"], thick + 1, RENDER_INK)
+    render_limb(img, j["pelvis"], j["lk"], thick, RENDER_INK)
+    render_limb(img, j["lk"], j["lf"], thick, RENDER_INK)
+    render_limb(img, j["lf"], [j["lf"][0] + f * 14 * sc, j["lf"][1]], thick, RENDER_INK)
+    render_limb(img, j["shoulder"], j["le"], thick, RENDER_INK)
+    render_limb(img, j["le"], j["lh"], thick, RENDER_INK)
     # head: ring + face
-    let hr = floor(RIG_HEAD_R * sc)
-    let hx = floor(j["head"][0])
-    let hy = floor(j["head"][1])
-    vision_fill_circle(img, hx, hy, hr, RENDER_INK[0], RENDER_INK[1], RENDER_INK[2])
-    vision_fill_circle(img, hx, hy, hr - floor(thick * 0.6), 252, 250, 244)
-    vision_fill_circle(img, hx + floor(f * hr * 0.42), hy - floor(hr * 0.12), floor(hr * 0.12) + 1, 24, 26, 38)
-    vision_draw_line(img, hx + floor(f * hr * 0.15), hy + floor(hr * 0.42), hx + floor(f * hr * 0.6), hy + floor(hr * 0.38), 24, 26, 38, 2)
+    let hr = RIG_HEAD_R * sc
+    let hx = j["head"][0]
+    let hy = j["head"][1]
+    canvas_circle(img, hx, hy, hr, RENDER_INK[0], RENDER_INK[1], RENDER_INK[2])
+    canvas_circle(img, hx, hy, hr - thick * 0.55, 252, 250, 244)
+    canvas_circle(img, hx + f * hr * 0.42, hy - hr * 0.12, hr * 0.12 + 0.6, 24, 26, 38)
+    canvas_line(img, hx + f * hr * 0.15, hy + hr * 0.42, hx + f * hr * 0.6, hy + hr * 0.38, 1.6, 24, 26, 38)
 
-# Draws the full frame for time t into `img` (RW x RH).
-fn render_frame(img, rw, rh, ground_y, sc, tl, t, title):
+# Everything needed to draw frames: the static layers and fonts, built once.
+fn render_setup(rw, rh, ground_y, sc):
+    let ctx = {}
+    ctx["w"] = rw
+    ctx["h"] = rh
+    ctx["ground_y"] = ground_y
+    ctx["sc"] = sc
+    ctx["sky"] = scene_make_sky(rw, rh, ground_y, sc)
+    ctx["land"] = scene_make_land(rw, rh, ground_y, sc)
+    ctx["frame"] = vision_new(rw, rh, 3)
+    ctx["font"] = scene_load_font(scene_fonts_regular())
+    ctx["font_bold"] = scene_load_font(scene_fonts_bold())
+    if ctx["font_bold"] == nil:
+        ctx["font_bold"] = ctx["font"]
+    return ctx
+
+# Draws the frame for time t into ctx["frame"] and returns it.
+fn render_frame(ctx, tl, t, frame_no, title):
+    let img = ctx["frame"]
+    let w = ctx["w"]
+    let h = ctx["h"]
+    let ground_y = ctx["ground_y"]
+    let sc = ctx["sc"]
     let st = timeline_at(tl, t)
-    scene_background(img, rw, rh, ground_y, t, sc)
+    canvas_copy_into(img, ctx["sky"])
+    scene_clouds(img, w, ground_y, t, sc)
+    canvas_blit(img, ctx["land"], 0, 0)
     let j = rig_solve(st["pose"], st["x"], ground_y, st["face"], sc)
     scene_shadow(img, st["x"], ground_y, st["pose"]["lift"], sc)
-    render_figure(img, j, floor(9 * sc / 1.3) + 1)
-    if title != "":
-        scene_title(img, rw, title, 7)
-    if has(st["seg"], "caption"):
-        scene_caption(img, rw, rh, st["seg"]["caption"], 5)
+    render_figure(img, j, 6.4 * sc)
+    canvas_vignette(img, 0.32)
+    if title != "" and ctx["font_bold"] != nil:
+        scene_title(img, w, ctx["font_bold"], title, 52)
+    if has(st["seg"], "caption") and ctx["font"] != nil:
+        scene_caption(img, w, h, ctx["font"], st["seg"]["caption"], 30)
+    canvas_grain(img, 0.02, frame_no)
+    return img

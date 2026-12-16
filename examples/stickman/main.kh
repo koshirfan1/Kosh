@@ -1,10 +1,10 @@
-# main.kh — Stickman Studio (Kosh edition), phase 1 demo.
+# main.kh — Stickman Studio (Kosh edition), phase 2 demo.
 #
 #   kosh main.kh                 render the demo to out/demo.mp4
 #   kosh main.kh preview 3.5     write out/preview.png for t = 3.5 s
 #
-# Everything here — rig, motion, timeline, renderer — is plain Kosh code.
-# Native additions this needed: exec() (ffmpeg), make_dir/list_dir, +=, **.
+# Phase 2: frames are drawn with the native anti-aliased canvas_* library (alpha, gradients,
+# TrueType text, blur, vignette, grain) at the final 1280x720 size — no supersampling needed.
 
 import "rig.kh"
 import "motion.kh"
@@ -13,57 +13,69 @@ import "render.kh"
 import "video.kh"
 
 let FPS = 24
-let RW = 1920            # render size (supersampled)
-let RH = 1080
-let OUT_W = 1280         # final video size
-let OUT_H = 720
-let GROUND_Y = 880
-let SCALE = 1.6
+let RW = 1280
+let RH = 720
+let GROUND_Y = 590
+let SCALE = 1.1
+MOTION_SCALE = SCALE
 
 let timeline = timeline_build([
     {"act": "idle", "dur": 0.8},
-    {"act": "walk", "to": 760, "caption": "Hi! I am a stickman drawn in Kosh"},
+    {"act": "walk", "to": 520, "caption": "Hi! I am a stickman drawn in Kosh"},
     {"act": "wave", "dur": 2.2, "caption": "Hello, world!"},
-    {"act": "talk", "dur": 2.4, "caption": "No Python. No Pillow. Just Kosh."},
-    {"act": "run", "to": 1560, "caption": "Running..."},
-    {"act": "jump", "dur": 1.2, "dx": -150, "caption": "...and jumping!"},
-    {"act": "walk", "to": 980, "caption": "Walking back"},
+    {"act": "talk", "dur": 2.4, "caption": "Anti-aliased lines, alpha, gradients, real fonts"},
+    {"act": "run", "to": 1040, "caption": "Running..."},
+    {"act": "jump", "dur": 1.2, "dx": -100, "caption": "...and jumping!"},
+    {"act": "walk", "to": 650, "caption": "Walking back"},
     {"act": "wave", "dur": 1.6, "caption": "Bye!"},
     {"act": "idle", "dur": 0.8}
-], 200)
+], 130)
 
 make_dir("out")
 make_dir("out/frames")
+let ctx = render_setup(RW, RH, GROUND_Y, SCALE)
+if ctx["font"] == nil:
+    print "note: no TrueType font found - captions are skipped (edit scene_fonts_regular() in scene.kh)"
 
 if len(argv) > 0 and argv[0] == "preview":
     let pt = 3.0
     if len(argv) > 1:
         pt = num(argv[1])
-    let img = vision_new(RW, RH, 3)
-    render_frame(img, RW, RH, GROUND_Y, SCALE, timeline, pt, "KOSH STUDIO")
+    let img = render_frame(ctx, timeline, pt, 1, "KOSH STUDIO")
     vision_save(img, "out/preview.png")
-    vision_free(img)
     print "wrote out/preview.png (t = " + str(pt) + "s, total " + str(timeline["total"]) + "s)"
     exit(0)
 
 let total = timeline["total"]
 let frames = floor(total * FPS)
+let CHUNK = 96                      # frames per encoded segment (bounds the temporary disk use)
 print "timeline: " + str(total) + " s -> " + str(frames) + " frames"
 video_clear_dir("out/frames")
+video_clear_dir("out/segments")
+make_dir("out/segments")
 
 let t0 = clock()
-for fr in range(frames):
-    let img = vision_new(RW, RH, 3)
-    render_frame(img, RW, RH, GROUND_Y, SCALE, timeline, fr / FPS, "KOSH STUDIO")
-    vision_save(img, "out/frames/f" + pad5(fr) + ".png")
-    vision_free(img)
-    if fr % 24 == 0:
-        print "  frame " + str(fr) + " / " + str(frames)
-print "rendered frames (cpu " + str(clock() - t0) + " s)"
-
-let r = video_encode("out/frames", FPS, "out/demo.mp4", OUT_W, OUT_H)
-if r["ok"]:
+let segs = []
+let start = 0
+while start < frames:
+    let count = min(CHUNK, frames - start)
+    for fr in range(start, start + count):
+        let img = render_frame(ctx, timeline, fr / FPS, fr, "KOSH STUDIO")
+        vision_save(img, "out/frames/f" + pad5(fr) + ".bmp")
+    let seg_name = "seg_" + pad5(len(segs)) + ".mp4"
+    let r = video_encode_segment("out/frames", start, count, FPS, "out/segments/" + seg_name)
+    if not r["ok"]:
+        print "ffmpeg failed on frames " + str(start) + ".." + str(start + count - 1) + ": " + r["error"] + " " + r["stderr"]
+        exit(1)
     video_clear_dir("out/frames")
+    segs = push(segs, seg_name)
+    start += count
+    print "  " + str(start) + " / " + str(frames) + " frames"
+print "rendered " + str(frames) + " frames (cpu " + str(clock() - t0) + " s)"
+
+let j = video_concat("out/segments", segs, "out/demo.mp4")
+if j["ok"]:
+    video_clear_dir("out/segments")
     print "done: out/demo.mp4 (" + str(file_size("out/demo.mp4")) + " bytes)"
 else:
-    print "ffmpeg failed: " + r["error"] + " " + r["stderr"]
+    print "ffmpeg concat failed: " + j["error"] + " " + j["stderr"]
