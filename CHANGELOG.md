@@ -3,6 +3,49 @@
 Versions are `0.x` until the roadmap's 1.0 criteria are met (see
 `ROADMAP_STATUS_UPDATED.md`). Newest first.
 
+## v0.026.0 - 2026-12-16
+
+The AI director for the stickman example: a topic goes in, a narrated film comes out. **The interpreter is
+unchanged** (no C changes; requires v0.025.0): this release is `examples/stickman`, its tests and fuzzer, and CI.
+
+### Examples
+- `examples/stickman` gains `llm.kh` (Anthropic, OpenAI, Groq, Ollama and any OpenAI-compatible server through
+  `http_request`; retries on 429/5xx/network errors; the key lives only in a header and is never printed or put in an
+  error message), `director.kh` (prompt generated from the project schema, JSON extraction from fenced or chatty
+  replies, validation with feedback and up to N retries, deterministic offline template as the fallback so a render
+  never depends on the network) and `project.kh` (the JSON project format and `project_check()`).
+- `project_check()` treats every reply as hostile: wrong shapes are rejected with precise messages, safe repairs (unknown
+  theme or prop, quoted numbers, over-long text, control characters) are applied and reported, and hard limits hold for
+  any project (12 scenes, 80 steps, 8 props per scene, 220 characters per sentence, 6000 spoken characters, positions
+  inside the frame, 1 MB per file). The topic reaches the model wrapped in markers and labelled as subject matter.
+- Scenes: four themes (day; sunset; night with stars and a cratered moon, a light figure and lit windows; snow with
+  falling flakes), six props (tree, pine, house, rock, bush, flower), fades through black between scenes, a title that
+  fades out, and per-scene layers painted once and cached. `render_setup()` now takes the scene list.
+- `main.kh` is now a command line: `make "topic"`, `director "topic"`, `render [project.json]`, `audio`, `preview T`,
+  with `--seconds --lang --tone --llm --attempts --offline --strict`. A project can be edited by hand between
+  `director` and `render`.
+
+### Tests
+- New `tests/test_director.kh` (177 checks, no network and no key): text and number cleaning, every accepted shape,
+  repair and rejection rule of `project_check()`, scene flattening and fade maths, project file loading (missing, empty,
+  invalid, over 1 MB), JSON extraction from fenced and chatty replies, prompt contents, the offline template with hostile
+  and Urdu topics, provider configuration with a faked environment, request bodies and headers for all five providers,
+  response and error parsing for both API shapes, themes (night darker than day, props change pixels, fades, layer cache)
+  and the whole offline path from topic to soundtrack. `tests/test_stickman.kh` (69) is updated for the new API.
+- New `tests/fuzz/fuzz_director.kh [seed] [iterations]`: random, mutated and hostile replies into `project_check()`
+  and `director_extract_json()`. The contract: nothing crashes or hangs; every accepted project obeys every limit
+  and survives `project_segments()` + `timeline_build()`; every rejection explains itself. 60,000 replies over three
+  seeds, about 36 % accepted, plus a run under ASan + UBSan: no violation. Wired into CI.
+- End-to-end, run here against a mock server that spoke the Anthropic and OpenAI shapes: a topic became a 4-scene
+  film with espeak narration (31.7 s, h264 + AAC); an invalid first reply was retried with the exact errors; a rejected
+  key produced the provider's message and no key; an unreachable server fell back to the template. No real model
+  or paid API was called, so how well a real model follows the prompt is unproven.
+
+### Known limits
+- The default model names (`claude-sonnet-5-5`, `gpt-4o-mini`, `llama-3.3-70b-versatile`, `llama3.2`) are placeholders:
+  set the one you have with `STICKMAN_LLM` or `STICKMAN_LLM_MODEL`.
+- No Urdu shaping or Urdu voice yet, no word-level caption timing (phase 6).
+
 ## v0.025.0 - 2026-12-16
 
 Native audio: float buffers, synthesis, mixing, effects and WAV files (`src/audio_lib.c`, documented in

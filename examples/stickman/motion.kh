@@ -152,6 +152,8 @@ fn timeline_build(segs, start_x):
         let seg = {}
         for k in keys(s):
             seg[k] = s[k]
+        if has(s, "x_reset"):
+            x = s["x_reset"]            # a new scene: the figure starts where the scene says
         seg["t0"] = t
         seg["x0"] = x
         if s["act"] == "walk" or s["act"] == "run":
@@ -180,6 +182,23 @@ fn timeline_build(segs, start_x):
         seg["t1"] = t
         x = seg["x1"]
         out = push(out, seg)
+    # mark where scenes open and close (the renderer fades through black there)
+    for i in range(len(out)):
+        let here = 0
+        if has(out[i], "scene"):
+            here = out[i]["scene"]
+        let before = -1
+        if i > 0 and has(out[i - 1], "scene"):
+            before = out[i - 1]["scene"]
+        elif i > 0:
+            before = 0
+        let after = -1
+        if i < len(out) - 1 and has(out[i + 1], "scene"):
+            after = out[i + 1]["scene"]
+        elif i < len(out) - 1:
+            after = 0
+        out[i]["scene_first"] = (i == 0 or before != here)
+        out[i]["scene_last"] = (i == len(out) - 1 or after != here)
     return {"segs": out, "total": t}
 
 # State of the figure at time t: {"x", "face", "pose", "seg"}
@@ -203,4 +222,4 @@ fn timeline_at(tl, t):
         let prev = segs[idx - 1]
         let pp = motion_pose(prev, prev["dur"])
         pose = pose_lerp(pp, pose, ease(lt / MOTION_BLEND))
-    return {"x": x, "face": seg["face"], "pose": pose, "seg": seg}
+    return {"x": x, "face": seg["face"], "pose": pose, "seg": seg, "idx": idx}

@@ -1,9 +1,8 @@
-# scene.kh — the world: sky, sun glow, drifting clouds, hills, ground, shadow, captions.
-# Phase 2 version: everything uses the native anti-aliased canvas_* drawing with alpha.
+# scene.kh — the world: themed skies, sun / moon / stars, clouds, hills, ground, props, snow, shadow, captions.
 #
-# The static parts are painted ONCE: a sky image and an RGBA "land" layer (hills + ground,
-# transparent above the horizon). Each frame starts from a copy of the sky, adds clouds,
-# blits the land layer on top and then draws the figure.
+# Everything static is painted ONCE per (theme, props) into a sky image and an RGBA "land" layer (hills,
+# ground and props, transparent above the horizon). Each frame starts from a copy of the sky, adds clouds,
+# blits the land on top and then draws the figure (see render.kh).
 
 fn lerp(a, b, t):
     return a + (b - a) * t
@@ -31,50 +30,199 @@ fn scene_fonts_bold():
         "/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/Library/Fonts/Arial Bold.ttf",
         "C:/Windows/Fonts/segoeuib.ttf", "C:/Windows/Fonts/arialbd.ttf"]
 
+# ── themes ──────────────────────────────────────────────────────────────
+fn scene_theme(name):
+    if name == "sunset":
+        return {"name": "sunset", "sky_top": [58, 50, 122], "sky_bot": [255, 176, 112], "stars": false, "moon": false,
+            "sun": {"x": 0.22, "y": 0.66, "r": 62, "glow": [255, 170, 90, 230], "outer": 330, "core": [255, 150, 70], "inner": [255, 196, 120]},
+            "cloud": [255, 206, 196, 225], "ground_top": [92, 126, 70], "ground_bot": [48, 78, 52], "edge": [40, 66, 48],
+            "hill1": [150, 112, 150], "hill2": [128, 100, 140], "near1": [74, 106, 80], "near2": [66, 98, 76],
+            "tint": [1.0, 0.84, 0.76], "ink": [34, 24, 40], "far": [96, 80, 104], "face": [255, 246, 236],
+            "snow": false, "vignette": 0.38}
+    if name == "night":
+        return {"name": "night", "sky_top": [6, 10, 38], "sky_bot": [44, 56, 108], "stars": true, "moon": true, "sun": nil,
+            "cloud": [70, 80, 130, 120], "ground_top": [40, 70, 66], "ground_bot": [20, 38, 42], "edge": [14, 28, 34],
+            "hill1": [38, 58, 96], "hill2": [32, 50, 86], "near1": [28, 52, 62], "near2": [24, 46, 58],
+            "tint": [0.40, 0.44, 0.62], "ink": [232, 238, 252], "far": [146, 156, 184], "face": [40, 46, 78],
+            "snow": false, "vignette": 0.45}
+    if name == "snow":
+        return {"name": "snow", "sky_top": [138, 160, 196], "sky_bot": [226, 236, 246], "stars": false, "moon": false,
+            "sun": {"x": 0.8, "y": 0.28, "r": 40, "glow": [255, 255, 255, 120], "outer": 220, "core": [246, 248, 252], "inner": [252, 253, 255]},
+            "cloud": [236, 242, 250, 240], "ground_top": [248, 250, 253], "ground_bot": [208, 220, 236], "edge": [170, 186, 208],
+            "hill1": [214, 224, 238], "hill2": [202, 214, 232], "near1": [190, 204, 224], "near2": [182, 198, 220],
+            "tint": [0.96, 0.99, 1.06], "ink": [26, 30, 46], "far": [96, 104, 128], "face": [252, 252, 250],
+            "snow": true, "vignette": 0.28}
+    return {"name": "day", "sky_top": [64, 132, 226], "sky_bot": [200, 228, 250], "stars": false, "moon": false,
+        "sun": {"x": 0.82, "y": 0.27, "r": 46, "glow": [255, 244, 190, 210], "outer": 190, "core": [255, 238, 160], "inner": [255, 249, 205]},
+        "cloud": [255, 255, 255, 235], "ground_top": [108, 164, 90], "ground_bot": [70, 120, 68], "edge": [52, 96, 54],
+        "hill1": [132, 184, 140], "hill2": [120, 176, 132], "near1": [98, 160, 104], "near2": [92, 152, 98],
+        "tint": [1.0, 1.0, 1.0], "ink": [24, 26, 38], "far": [86, 90, 110], "face": [252, 250, 244],
+        "snow": false, "vignette": 0.32}
+
+# colour * the theme's tint, clamped
+fn scene_tc(c, th):
+    let t = th["tint"]
+    return [min(255, floor(c[0] * t[0])), min(255, floor(c[1] * t[1])), min(255, floor(c[2] * t[2]))]
+
+fn scene_mix(a, b, t):
+    return [floor(lerp(a[0], b[0], t)), floor(lerp(a[1], b[1], t)), floor(lerp(a[2], b[2], t))]
+
 # ── static layers ───────────────────────────────────────────────────────
-fn scene_make_sky(w, h, ground_y, sc):
+fn scene_make_sky(w, h, ground_y, sc, th):
     let sky = vision_new(w, h, 3)
-    canvas_gradient(sky, 0, 0, w, ground_y, [64, 132, 226], [200, 228, 250], 90)
-    let sx = floor(w * 0.82)
-    let sy = floor(ground_y * 0.27)
-    canvas_radial(sky, sx, sy, 190 * sc / 1.3, [255, 244, 190, 210], [255, 244, 190, 0])
-    canvas_circle(sky, sx, sy, 46 * sc / 1.3, 255, 238, 160)
-    canvas_circle(sky, sx, sy, 36 * sc / 1.3, 255, 249, 205)
+    canvas_clear(sky, th["ground_top"][0], th["ground_top"][1], th["ground_top"][2])
+    canvas_gradient(sky, 0, 0, w, ground_y, th["sky_top"], th["sky_bot"], 90)
+    if th["stars"]:
+        let s = 7919
+        for i in range(150):
+            s = (s * 1103515245 + 12345) % 2147483648
+            let x = (s % 100000) / 100000 * w
+            s = (s * 1103515245 + 12345) % 2147483648
+            let y = (s % 100000) / 100000 * ground_y * 0.8
+            s = (s * 1103515245 + 12345) % 2147483648
+            let b = (s % 1000) / 1000
+            canvas_circle(sky, x, y, 0.6 + b * 1.1, 255, 255, 240, floor(110 + b * 145))
+    if th["moon"]:
+        let mx = w * 0.80
+        let my = ground_y * 0.24
+        let k = sc / 1.3
+        canvas_radial(sky, mx, my, 150 * k, [200, 214, 255, 120], [200, 214, 255, 0])
+        canvas_circle(sky, mx, my, 40 * k, 236, 240, 222)
+        canvas_circle(sky, mx - 13 * k, my - 9 * k, 9 * k, 214, 220, 202)
+        canvas_circle(sky, mx + 11 * k, my + 11 * k, 7 * k, 218, 224, 206)
+        canvas_circle(sky, mx + 15 * k, my - 14 * k, 4.5 * k, 220, 226, 208)
+        canvas_circle(sky, mx - 8 * k, my + 17 * k, 5 * k, 220, 226, 208)
+    let sun = th["sun"]
+    if sun != nil:
+        let sx = w * sun["x"]
+        let sy = ground_y * sun["y"]
+        let k = sc / 1.3
+        canvas_radial(sky, sx, sy, sun["outer"] * k, sun["glow"], [sun["glow"][0], sun["glow"][1], sun["glow"][2], 0])
+        canvas_circle(sky, sx, sy, sun["r"] * k, sun["core"][0], sun["core"][1], sun["core"][2])
+        canvas_circle(sky, sx, sy, sun["r"] * k * 0.78, sun["inner"][0], sun["inner"][1], sun["inner"][2])
     return sky
 
-fn scene_make_land(w, h, ground_y, sc):
+fn scene_prop_tree(land, x, gy, k, th):
+    let trunk = scene_tc([96, 66, 44], th)
+    let g1 = scene_tc([58, 128, 70], th)
+    let g2 = scene_tc([76, 150, 84], th)
+    canvas_rrect(land, x - 7 * k, gy - 100 * k, 14 * k, 104 * k, 5 * k, trunk[0], trunk[1], trunk[2])
+    canvas_circle(land, x, gy - 128 * k, 46 * k, g1[0], g1[1], g1[2])
+    canvas_circle(land, x - 30 * k, gy - 100 * k, 34 * k, g1[0], g1[1], g1[2])
+    canvas_circle(land, x + 30 * k, gy - 102 * k, 36 * k, g1[0], g1[1], g1[2])
+    canvas_circle(land, x - 10 * k, gy - 140 * k, 26 * k, g2[0], g2[1], g2[2])
+
+fn scene_prop_pine(land, x, gy, k, th):
+    let trunk = scene_tc([88, 62, 42], th)
+    let g1 = scene_tc([36, 98, 70], th)
+    let g2 = scene_tc([48, 118, 84], th)
+    canvas_rect(land, x - 6 * k, gy - 40 * k, 12 * k, 44 * k, trunk[0], trunk[1], trunk[2])
+    canvas_polygon(land, [[x, gy - 200 * k], [x - 40 * k, gy - 128 * k], [x + 40 * k, gy - 128 * k]], g2[0], g2[1], g2[2])
+    canvas_polygon(land, [[x, gy - 160 * k], [x - 50 * k, gy - 84 * k], [x + 50 * k, gy - 84 * k]], g1[0], g1[1], g1[2])
+    canvas_polygon(land, [[x, gy - 116 * k], [x - 60 * k, gy - 36 * k], [x + 60 * k, gy - 36 * k]], g2[0], g2[1], g2[2])
+
+fn scene_prop_house(land, x, gy, k, th):
+    let wall = scene_tc([220, 200, 170], th)
+    let roof = scene_tc([176, 68, 58], th)
+    let door = scene_tc([110, 74, 52], th)
+    let win = scene_tc([150, 200, 240], th)
+    if th["name"] == "night":
+        win = [255, 214, 120]
+    canvas_rect(land, x + 34 * k, gy - 150 * k, 18 * k, 50 * k, roof[0], roof[1], roof[2])
+    canvas_rect(land, x - 70 * k, gy - 96 * k, 140 * k, 98 * k, wall[0], wall[1], wall[2])
+    canvas_polygon(land, [[x - 88 * k, gy - 94 * k], [x, gy - 164 * k], [x + 88 * k, gy - 94 * k]], roof[0], roof[1], roof[2])
+    canvas_rrect(land, x - 16 * k, gy - 56 * k, 32 * k, 58 * k, 4 * k, door[0], door[1], door[2])
+    canvas_rect(land, x + 30 * k, gy - 80 * k, 28 * k, 28 * k, win[0], win[1], win[2])
+    canvas_rect(land, x - 58 * k, gy - 80 * k, 28 * k, 28 * k, win[0], win[1], win[2])
+    canvas_line(land, x + 44 * k, gy - 80 * k, x + 44 * k, gy - 52 * k, 2 * k, door[0], door[1], door[2])
+    canvas_line(land, x - 44 * k, gy - 80 * k, x - 44 * k, gy - 52 * k, 2 * k, door[0], door[1], door[2])
+
+fn scene_prop_rock(land, x, gy, k, th):
+    let r1 = scene_tc([128, 128, 136], th)
+    let r2 = scene_tc([160, 160, 168], th)
+    canvas_ellipse(land, x, gy - 14 * k, 38 * k, 22 * k, r1[0], r1[1], r1[2])
+    canvas_ellipse(land, x - 8 * k, gy - 22 * k, 20 * k, 11 * k, r2[0], r2[1], r2[2])
+
+fn scene_prop_bush(land, x, gy, k, th):
+    let g1 = scene_tc([52, 122, 64], th)
+    let g2 = scene_tc([70, 146, 80], th)
+    canvas_circle(land, x - 22 * k, gy - 16 * k, 22 * k, g1[0], g1[1], g1[2])
+    canvas_circle(land, x + 22 * k, gy - 16 * k, 22 * k, g1[0], g1[1], g1[2])
+    canvas_circle(land, x, gy - 28 * k, 28 * k, g2[0], g2[1], g2[2])
+
+fn scene_prop_flower(land, x, gy, k, th):
+    let stem = scene_tc([60, 130, 70], th)
+    let petals = [[236, 96, 130], [250, 200, 70], [180, 120, 230]]
+    let pc = scene_tc(petals[floor(x) % 3], th)
+    let mid = scene_tc([255, 214, 90], th)
+    canvas_line(land, x, gy + 2 * k, x, gy - 34 * k, 2.4 * k, stem[0], stem[1], stem[2])
+    for i in range(5):
+        let a = i * 1.2566
+        canvas_circle(land, x + _cos(a) * 7 * k, gy - 38 * k + _sin(a) * 7 * k, 5.5 * k, pc[0], pc[1], pc[2])
+    canvas_circle(land, x, gy - 38 * k, 4.6 * k, mid[0], mid[1], mid[2])
+
+fn scene_draw_prop(land, p, ground_y, sc, th):
+    let k = sc * p["scale"] / 1.3
+    let gy = ground_y + 3 * sc
+    let t = p["type"]
+    if t == "tree":
+        scene_prop_tree(land, p["x"], gy, k, th)
+    elif t == "pine":
+        scene_prop_pine(land, p["x"], gy, k, th)
+    elif t == "house":
+        scene_prop_house(land, p["x"], gy, k, th)
+    elif t == "rock":
+        scene_prop_rock(land, p["x"], gy, k, th)
+    elif t == "bush":
+        scene_prop_bush(land, p["x"], gy, k, th)
+    elif t == "flower":
+        scene_prop_flower(land, p["x"], gy, k, th)
+
+fn scene_make_land(w, h, ground_y, sc, th, props):
     let land = vision_new(w, h, 4)
     # far hills are painted separately and softened for atmospheric depth
     let far = vision_new(w, h, 4)
-    canvas_circle(far, w * 0.20, ground_y + 90 * sc, 250 * sc, 132, 184, 140)
-    canvas_circle(far, w * 0.72, ground_y + 140 * sc, 300 * sc, 120, 176, 132)
+    canvas_circle(far, w * 0.20, ground_y + 90 * sc, 250 * sc, th["hill1"][0], th["hill1"][1], th["hill1"][2])
+    canvas_circle(far, w * 0.72, ground_y + 140 * sc, 300 * sc, th["hill2"][0], th["hill2"][1], th["hill2"][2])
     canvas_blur(far, 2.2)
     canvas_blit(land, far, 0, 0)
     vision_free(far)
-    canvas_circle(land, w * 0.55, ground_y + 190 * sc, 330 * sc, 98, 160, 104)
-    canvas_circle(land, w * 0.05, ground_y + 150 * sc, 240 * sc, 92, 152, 98)
-    canvas_gradient(land, 0, ground_y, w, h - ground_y, [108, 164, 90], [70, 120, 68], 90)
-    canvas_rect(land, 0, ground_y, w, 4 * sc / 1.3, 52, 96, 54)
+    canvas_circle(land, w * 0.55, ground_y + 190 * sc, 330 * sc, th["near1"][0], th["near1"][1], th["near1"][2])
+    canvas_circle(land, w * 0.05, ground_y + 150 * sc, 240 * sc, th["near2"][0], th["near2"][1], th["near2"][2])
+    canvas_gradient(land, 0, ground_y, w, h - ground_y, th["ground_top"], th["ground_bot"], 90)
+    canvas_rect(land, 0, ground_y, w, 4 * sc / 1.3, th["edge"][0], th["edge"][1], th["edge"][2])
+    for p in props:
+        scene_draw_prop(land, p, ground_y, sc, th)
     return land
 
 # ── per-frame pieces ────────────────────────────────────────────────────
-fn scene_cloud(img, cx, cy, s):
-    canvas_circle(img, cx, cy, 34 * s, 255, 255, 255, 235)
-    canvas_circle(img, cx + 38 * s, cy + 7 * s, 27 * s, 255, 255, 255, 235)
-    canvas_circle(img, cx - 38 * s, cy + 9 * s, 25 * s, 255, 255, 255, 235)
-    canvas_rrect(img, cx - 62 * s, cy + 6 * s, 124 * s, 28 * s, 14 * s, 255, 255, 255, 235)
+fn scene_cloud(img, cx, cy, s, c):
+    canvas_circle(img, cx, cy, 34 * s, c[0], c[1], c[2], c[3])
+    canvas_circle(img, cx + 38 * s, cy + 7 * s, 27 * s, c[0], c[1], c[2], c[3])
+    canvas_circle(img, cx - 38 * s, cy + 9 * s, 25 * s, c[0], c[1], c[2], c[3])
+    canvas_rrect(img, cx - 62 * s, cy + 6 * s, 124 * s, 28 * s, 14 * s, c[0], c[1], c[2], c[3])
 
-fn scene_clouds(img, w, ground_y, t, sc):
+fn scene_clouds(img, w, ground_y, t, sc, th):
     let span = w + 420
     let k = sc / 1.3
-    scene_cloud(img, scene_wrap(140 + t * 14, span) - 210, ground_y * 0.22, 1.5 * k)
-    scene_cloud(img, scene_wrap(600 + t * 9, span) - 210, ground_y * 0.38, 1.1 * k)
-    scene_cloud(img, scene_wrap(980 + t * 18, span) - 210, ground_y * 0.15, 0.9 * k)
+    let c = th["cloud"]
+    scene_cloud(img, scene_wrap(140 + t * 14, span) - 210, ground_y * 0.22, 1.5 * k, c)
+    scene_cloud(img, scene_wrap(600 + t * 9, span) - 210, ground_y * 0.38, 1.1 * k, c)
+    scene_cloud(img, scene_wrap(980 + t * 18, span) - 210, ground_y * 0.15, 0.9 * k, c)
+
+# 150 flakes whose positions are a pure function of time, so any frame can be rendered on its own
+fn scene_snow(img, w, h, t):
+    for i in range(150):
+        let speed = 38 + (i * 131) % 60
+        let y = scene_wrap(t * speed + (i * 53) % h, h + 20) - 10
+        let x = scene_wrap((i * 7919) % 1000 / 1000 * w + _sin(t * 0.8 + i) * 14, w)
+        let r = 1.3 + (i * 17) % 3 * 0.7
+        canvas_circle(img, x, y, r, 255, 255, 255, 215)
 
 # soft shadow: shrinks and fades as the figure leaves the ground
 fn scene_shadow(img, x, ground_y, lift, sc):
     let k = 1 - min(0.65, lift / 420)
-    canvas_ellipse(img, x, ground_y + 8 * sc, 62 * sc * k, 8 * sc * k, 30, 70, 36, floor(95 * k))
+    canvas_ellipse(img, x, ground_y + 8 * sc, 62 * sc * k, 8 * sc * k, 20, 40, 30, floor(95 * k))
 
 # split text into lines no wider than max_w pixels
 fn scene_wrap_lines(font, text, size, max_w):
@@ -103,7 +251,7 @@ fn scene_caption(img, w, h, font, text, size):
     let padx = size * 0.9
     let pady = size * 0.55
     let bw = tw + 2 * padx
-    let bh = len(lines) * lh + 2 * pady - (lh - size) 
+    let bh = len(lines) * lh + 2 * pady - (lh - size)
     let bx = (w - bw) / 2
     let by = h - bh - 30
     canvas_rrect(img, bx, by, bw, bh, min(size * 0.9, bh / 2), 18, 22, 38, 178)
@@ -111,8 +259,8 @@ fn scene_caption(img, w, h, font, text, size):
         let lw = canvas_text_width(font, lines[i], size)
         canvas_text(img, font, (w - lw) / 2, by + pady + size * 0.8 + i * lh, lines[i], size, 255, 255, 255)
 
-fn scene_title(img, w, font, text, size):
+fn scene_title(img, w, font, text, size, alpha):
     let tw = canvas_text_width(font, text, size)
     let x = (w - tw) / 2
-    canvas_text(img, font, x + 2, 78 + 3, text, size, 20, 40, 90, 120)
-    canvas_text(img, font, x, 78, text, size, 255, 255, 255)
+    canvas_text(img, font, x + 2, 78 + 3, text, size, 20, 40, 90, floor(alpha * 0.47))
+    canvas_text(img, font, x, 78, text, size, 255, 255, 255, floor(alpha))

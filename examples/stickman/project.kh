@@ -1,0 +1,265 @@
+# project.kh — the project file format, its validation, and the built-in demo.
+#
+# A project is plain JSON (what the AI director writes and what main.kh renders):
+#
+#   {"title": "How rainbows form",
+#    "scenes": [
+#      {"theme": "day",                                  # day | sunset | night | snow
+#       "props": [{"type": "tree", "x": 300, "scale": 1.2}],   # tree | pine | house | rock | bush | flower
+#       "start_x": 140,                                  # where the figure stands when the scene opens
+#       "steps": [
+#         {"act": "walk", "to": 600, "say": "Hello!"},   # idle | walk | run | wave | talk | jump
+#         {"act": "wave", "dur": 1.5, "say": "Welcome.", "caption": "Optional different caption"}
+#       ]}]}
+#
+# project_check() is the ONLY door into the renderer for text that came from a language model or a file:
+# it rejects the wrong shape, repairs what is safely repairable (and says so in "warnings"), and enforces
+# hard limits, so a hostile or confused model can neither crash the renderer nor make it do unbounded work.
+
+let PROJECT_ACTS   = ["idle", "walk", "run", "wave", "talk", "jump"]
+let PROJECT_THEMES = ["day", "sunset", "night", "snow"]
+let PROJECT_PROPS  = ["tree", "pine", "house", "rock", "bush", "flower"]
+
+let PROJECT_X_MIN = 70
+let PROJECT_X_MAX = 1210
+let PROJECT_MAX_SCENES = 12
+let PROJECT_MAX_STEPS = 80
+let PROJECT_MAX_PROPS = 8
+let PROJECT_MAX_TITLE = 80
+let PROJECT_MAX_SAY = 220
+let PROJECT_MAX_CAPTION = 140
+let PROJECT_MAX_SAY_TOTAL = 6000
+let PROJECT_MAX_FILE = 1048576
+let PROJECT_MAX_ERRORS = 12
+
+fn project_list_text(list):
+    let out = ""
+    for x in list:
+        if out != "":
+            out += ", "
+        out += str(x)
+    return out
+
+fn project_in(list, v):
+    for x in list:
+        if x == v:
+            return true
+    return false
+
+# control characters become spaces, runs of spaces collapse, the result is trimmed and cut to `limit` characters
+fn project_clean_text(v, limit):
+    if type(v) != "string":
+        return ""
+    let out = ""
+    let last_space = true
+    for c in chars(v):
+        let o = ord(c)
+        if o < 32 or o == 127 or o == 160 or o == 8232 or o == 8233:
+            c = " "
+        if c == " ":
+            if not last_space:
+                out += " "
+            last_space = true
+        else:
+            out += c
+            last_space = false
+    out = trim(out)
+    if utf8_len(out) > limit:
+        out = trim(utf8_substring(out, 0, limit))
+    return out
+
+# a finite number, or nil (numeric strings such as "600" are accepted; models like to quote numbers)
+fn project_num(v):
+    if type(v) == "number":
+        if v != v or v > 1000000000 or v < -1000000000:
+            return nil
+        return v
+    if type(v) == "string" and len(v) < 24:
+        let n = num(v)
+        if type(n) == "number" and n == n and n < 1000000000 and n > -1000000000:
+            return n
+    return nil
+
+fn project_clamp(v, lo, hi):
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+fn project_default_dur(act):
+    if act == "wave":
+        return 1.6
+    if act == "talk":
+        return 2.0
+    if act == "jump":
+        return 1.2
+    return 1.0
+
+# Returns {ok, errors, warnings, project}. `project` is only set when ok.
+fn project_check(raw):
+    let errors = []
+    let warnings = []
+    let say_total = 0
+    let step_total = 0
+    if type(raw) != "map":
+        return {"ok": false, "errors": ["the top level must be a JSON object"], "warnings": [], "project": nil}
+    let scenes_raw = nil
+    if has(raw, "scenes"):
+        scenes_raw = raw["scenes"]
+    elif has(raw, "steps"):
+        scenes_raw = [{"theme": raw["theme"], "props": raw["props"], "steps": raw["steps"]}]
+    if type(scenes_raw) != "array" or len(scenes_raw) == 0:
+        return {"ok": false, "errors": ["'scenes' must be a non-empty array of scene objects"], "warnings": [], "project": nil}
+    if len(scenes_raw) > PROJECT_MAX_SCENES:
+        errors = push(errors, "too many scenes (" + str(len(scenes_raw)) + "); use at most " + str(PROJECT_MAX_SCENES))
+        scenes_raw = []
+    let title = project_clean_text(raw["title"], PROJECT_MAX_TITLE)
+    let scenes = []
+    for si in range(len(scenes_raw)):
+        if len(errors) >= PROJECT_MAX_ERRORS:
+            break
+        let sr = scenes_raw[si]
+        let where = "scenes[" + str(si) + "]"
+        if type(sr) != "map":
+            errors = push(errors, where + " must be an object")
+            continue
+        let theme = "day"
+        if has(sr, "theme") and sr["theme"] != nil:
+            if type(sr["theme"]) == "string" and project_in(PROJECT_THEMES, lower(sr["theme"])):
+                theme = lower(sr["theme"])
+            else:
+                warnings = push(warnings, where + ": unknown theme, using 'day'")
+        let props = []
+        if has(sr, "props") and sr["props"] != nil:
+            if type(sr["props"]) != "array":
+                warnings = push(warnings, where + ": 'props' ignored (not an array)")
+            else:
+                for pr in sr["props"]:
+                    if len(props) >= PROJECT_MAX_PROPS:
+                        warnings = push(warnings, where + ": only the first " + str(PROJECT_MAX_PROPS) + " props are used")
+                        break
+                    if type(pr) == "map" and type(pr["type"]) == "string" and project_in(PROJECT_PROPS, lower(pr["type"])):
+                        let px = project_num(pr["x"])
+                        if px == nil:
+                            px = 100 + len(props) * 150
+                        let ps = project_num(pr["scale"])
+                        if ps == nil:
+                            ps = 1.0
+                        props = push(props, {"type": lower(pr["type"]), "x": project_clamp(px, 20, 1260), "scale": project_clamp(ps, 0.5, 2.0)})
+                    else:
+                        warnings = push(warnings, where + ": a prop was dropped (unknown type)")
+        let start_x = project_num(sr["start_x"])
+        if start_x == nil:
+            start_x = 140
+        start_x = project_clamp(start_x, PROJECT_X_MIN, PROJECT_X_MAX)
+        if type(sr["steps"]) != "array" or len(sr["steps"]) == 0:
+            errors = push(errors, where + ".steps must be a non-empty array")
+            continue
+        let steps = []
+        for ti in range(len(sr["steps"])):
+            if len(errors) >= PROJECT_MAX_ERRORS:
+                break
+            let tr = sr["steps"][ti]
+            let tw = where + ".steps[" + str(ti) + "]"
+            if type(tr) != "map":
+                errors = push(errors, tw + " must be an object")
+                continue
+            if type(tr["act"]) != "string" or not project_in(PROJECT_ACTS, lower(tr["act"])):
+                errors = push(errors, tw + ": 'act' must be one of " + project_list_text(PROJECT_ACTS))
+                continue
+            let act = lower(tr["act"])
+            let step = {"act": act}
+            if act == "walk" or act == "run":
+                let to = project_num(tr["to"])
+                if to == nil:
+                    errors = push(errors, tw + ": " + act + " needs a numeric 'to' between " + str(PROJECT_X_MIN) + " and " + str(PROJECT_X_MAX))
+                    continue
+                step["to"] = project_clamp(to, PROJECT_X_MIN, PROJECT_X_MAX)
+            else:
+                let d = project_num(tr["dur"])
+                if d == nil:
+                    d = project_default_dur(act)
+                step["dur"] = project_clamp(d, 0.2, 20)
+                if act == "jump":
+                    let dx = project_num(tr["dx"])
+                    if dx != nil:
+                        step["dx"] = project_clamp(dx, -300, 300)
+            let say = project_clean_text(tr["say"], PROJECT_MAX_SAY)
+            if say != "":
+                step["say"] = say
+                say_total += utf8_len(say)
+            let cap = project_clean_text(tr["caption"], PROJECT_MAX_CAPTION)
+            if cap != "":
+                step["caption"] = cap
+            steps = push(steps, step)
+            step_total += 1
+        scenes = push(scenes, {"theme": theme, "props": props, "start_x": start_x, "steps": steps})
+    if step_total > PROJECT_MAX_STEPS:
+        errors = push(errors, "too many steps (" + str(step_total) + "); use at most " + str(PROJECT_MAX_STEPS) + " in total")
+    if say_total > PROJECT_MAX_SAY_TOTAL:
+        errors = push(errors, "too much spoken text (" + str(say_total) + " characters); keep it under " + str(PROJECT_MAX_SAY_TOTAL))
+    if len(errors) > 0:
+        return {"ok": false, "errors": errors, "warnings": warnings, "project": nil}
+    if title == "":
+        title = "Untitled"
+        warnings = push(warnings, "no title given")
+    return {"ok": true, "errors": [], "warnings": warnings, "project": {"title": title, "scenes": scenes}}
+
+# {segs, scenes}: every step becomes a timeline segment tagged with its scene index; the first step of a
+# scene carries "x_reset" so the figure starts the scene where the scene says.
+fn project_segments(project):
+    let segs = []
+    let scenes = []
+    for si in range(len(project["scenes"])):
+        let sc = project["scenes"][si]
+        scenes = push(scenes, {"theme": sc["theme"], "props": sc["props"]})
+        for ti in range(len(sc["steps"])):
+            let seg = {}
+            for k in keys(sc["steps"][ti]):
+                seg[k] = sc["steps"][ti][k]
+            seg["scene"] = si
+            if ti == 0:
+                seg["x_reset"] = sc["start_x"]
+            segs = push(segs, seg)
+    return {"segs": segs, "scenes": scenes}
+
+# true when the file was written
+fn project_save(project, path):
+    write_file(path, json_encode(project))
+    return file_exists(path)
+
+# Reads and checks a project file: {ok, errors, warnings, project}
+fn project_load(path):
+    if not file_exists(path):
+        return {"ok": false, "errors": ["cannot find " + path], "warnings": [], "project": nil}
+    let size = file_size(path)
+    if size == nil or size > PROJECT_MAX_FILE:
+        return {"ok": false, "errors": [path + " is empty or larger than 1 MB"], "warnings": [], "project": nil}
+    let raw = json_decode(read_file(path))
+    if raw == nil:
+        return {"ok": false, "errors": [path + " is not valid JSON"], "warnings": [], "project": nil}
+    return project_check(raw)
+
+# ── the built-in demo (what `kosh main.kh` renders) ──────────────────────
+fn project_demo():
+    return {"title": "KOSH STUDIO", "scenes": [
+        {"theme": "day", "start_x": 130,
+         "props": [{"type": "tree", "x": 980, "scale": 1.3}, {"type": "house", "x": 1120, "scale": 0.9}, {"type": "flower", "x": 420}, {"type": "bush", "x": 700}],
+         "steps": [
+            {"act": "idle", "dur": 0.6},
+            {"act": "walk", "to": 520, "say": "Hi! I am a stickman, and this whole film was made with the Kosh programming language."},
+            {"act": "wave", "dur": 1.0, "say": "Hello, world!"}]},
+        {"theme": "sunset", "start_x": 120,
+         "props": [{"type": "pine", "x": 260, "scale": 1.2}, {"type": "rock", "x": 900}],
+         "steps": [
+            {"act": "talk", "dur": 1.0, "say": "I can walk, run and jump. Even every sound you hear was generated by code."},
+            {"act": "run", "to": 1040, "caption": "Running..."},
+            {"act": "jump", "dur": 1.2, "dx": -100, "caption": "...and jumping!"}]},
+        {"theme": "night", "start_x": 650,
+         "props": [{"type": "house", "x": 220, "scale": 1.1}, {"type": "pine", "x": 1090}],
+         "steps": [
+            {"act": "walk", "to": 560, "say": "Now, back to my spot."},
+            {"act": "wave", "dur": 1.0, "say": "Thanks for watching. Goodbye!"},
+            {"act": "idle", "dur": 0.8}]}
+    ]}

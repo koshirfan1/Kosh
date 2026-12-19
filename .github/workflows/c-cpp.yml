@@ -196,6 +196,7 @@ jobs:
         ./kosh tests/test_requests.kh
         ./kosh tests/test_fs.kh
         ./kosh tests/test_stickman.kh
+        ./kosh tests/test_director.kh
         ./kosh tests/test_json_db.kh
         ./kosh tests/test_orm.kh
         ./kosh tests/test_csv_io.kh
@@ -289,6 +290,8 @@ jobs:
         ./kosh tests/fuzz/fuzz_canvas.kh 2 1500 2>/dev/null
         ./kosh tests/fuzz/fuzz_audio.kh 1 800 2>/dev/null
         ./kosh tests/fuzz/fuzz_audio.kh 2 800 2>/dev/null
+        ./kosh tests/fuzz/fuzz_director.kh 1 4000
+        ./kosh tests/fuzz/fuzz_director.kh 2 4000
 
     - name: Canvas fuzzer (Windows)
       if: matrix.os == 'windows-latest'
@@ -296,6 +299,7 @@ jobs:
       run: |
         ./kosh.exe tests/fuzz/fuzz_canvas.kh 1 600 2>/dev/null
         ./kosh.exe tests/fuzz/fuzz_audio.kh 1 300 2>/dev/null
+        ./kosh.exe tests/fuzz/fuzz_director.kh 1 1500
 
     - name: Package property fuzzer (Windows)
       if: matrix.os == 'windows-latest'
@@ -536,6 +540,7 @@ jobs:
         ./kosh_asan tests/fuzz/fuzz_canvas.kh 12 1500 2>/dev/null
         ./kosh_asan tests/fuzz/fuzz_audio.kh 13 600 2>/dev/null
         ./kosh_asan tests/fuzz/fuzz_audio.kh 14 600 2>/dev/null
+        ./kosh_asan tests/fuzz/fuzz_director.kh 15 1500
         ./kosh_asan tests/test_sqlite.kh
         ./kosh_asan tests/test_quant.kh
 

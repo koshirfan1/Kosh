@@ -1,48 +1,49 @@
 # render.kh — draws the figure and assembles one frame (native anti-aliased canvas).
 
-let RENDER_INK = [24, 26, 38]
-let RENDER_FAR = [86, 90, 110]
-
 fn render_limb(img, p, q, thick, col):
     canvas_line(img, p[0], p[1], q[0], q[1], thick, col[0], col[1], col[2])
 
-fn render_figure(img, j, thick, mouth):
+fn render_figure(img, j, thick, mouth, th):
     let sc = j["sc"]
     let f = j["facing"]
+    let ink = th["ink"]
+    let far = th["far"]
+    let face = th["face"]
     # far limbs first (lighter => depth)
-    render_limb(img, j["shoulder"], j["re"], thick, RENDER_FAR)
-    render_limb(img, j["re"], j["rh"], thick, RENDER_FAR)
-    render_limb(img, j["pelvis"], j["rk"], thick, RENDER_FAR)
-    render_limb(img, j["rk"], j["rf"], thick, RENDER_FAR)
-    render_limb(img, j["rf"], [j["rf"][0] + f * 14 * sc, j["rf"][1]], thick, RENDER_FAR)
+    render_limb(img, j["shoulder"], j["re"], thick, far)
+    render_limb(img, j["re"], j["rh"], thick, far)
+    render_limb(img, j["pelvis"], j["rk"], thick, far)
+    render_limb(img, j["rk"], j["rf"], thick, far)
+    render_limb(img, j["rf"], [j["rf"][0] + f * 14 * sc, j["rf"][1]], thick, far)
     # torso + near limbs
-    render_limb(img, j["pelvis"], j["neck"], thick + 1, RENDER_INK)
-    render_limb(img, j["pelvis"], j["lk"], thick, RENDER_INK)
-    render_limb(img, j["lk"], j["lf"], thick, RENDER_INK)
-    render_limb(img, j["lf"], [j["lf"][0] + f * 14 * sc, j["lf"][1]], thick, RENDER_INK)
-    render_limb(img, j["shoulder"], j["le"], thick, RENDER_INK)
-    render_limb(img, j["le"], j["lh"], thick, RENDER_INK)
+    render_limb(img, j["pelvis"], j["neck"], thick + 1, ink)
+    render_limb(img, j["pelvis"], j["lk"], thick, ink)
+    render_limb(img, j["lk"], j["lf"], thick, ink)
+    render_limb(img, j["lf"], [j["lf"][0] + f * 14 * sc, j["lf"][1]], thick, ink)
+    render_limb(img, j["shoulder"], j["le"], thick, ink)
+    render_limb(img, j["le"], j["lh"], thick, ink)
     # head: ring + face
     let hr = RIG_HEAD_R * sc
     let hx = j["head"][0]
     let hy = j["head"][1]
-    canvas_circle(img, hx, hy, hr, RENDER_INK[0], RENDER_INK[1], RENDER_INK[2])
-    canvas_circle(img, hx, hy, hr - thick * 0.55, 252, 250, 244)
-    canvas_circle(img, hx + f * hr * 0.42, hy - hr * 0.12, hr * 0.12 + 0.6, 24, 26, 38)
+    canvas_circle(img, hx, hy, hr, ink[0], ink[1], ink[2])
+    canvas_circle(img, hx, hy, hr - thick * 0.55, face[0], face[1], face[2])
+    canvas_circle(img, hx + f * hr * 0.42, hy - hr * 0.12, hr * 0.12 + 0.6, ink[0], ink[1], ink[2])
     if mouth < 0.07:
-        canvas_line(img, hx + f * hr * 0.15, hy + hr * 0.42, hx + f * hr * 0.6, hy + hr * 0.38, 1.6, 24, 26, 38)
+        canvas_line(img, hx + f * hr * 0.15, hy + hr * 0.42, hx + f * hr * 0.6, hy + hr * 0.38, 1.6, ink[0], ink[1], ink[2])
     else:
-        canvas_ellipse(img, hx + f * hr * 0.40, hy + hr * 0.42, hr * 0.20, hr * (0.05 + 0.22 * mouth), 24, 26, 38)
+        canvas_ellipse(img, hx + f * hr * 0.40, hy + hr * 0.42, hr * 0.20, hr * (0.05 + 0.22 * mouth), ink[0], ink[1], ink[2])
 
-# Everything needed to draw frames: the static layers and fonts, built once.
-fn render_setup(rw, rh, ground_y, sc):
+# Everything needed to draw frames. `scenes` = [{theme, props}, ...] (from project_segments).
+# The sky / land layers of each distinct (theme, props) are painted lazily, once.
+fn render_setup(rw, rh, ground_y, sc, scenes):
     let ctx = {}
     ctx["w"] = rw
     ctx["h"] = rh
     ctx["ground_y"] = ground_y
     ctx["sc"] = sc
-    ctx["sky"] = scene_make_sky(rw, rh, ground_y, sc)
-    ctx["land"] = scene_make_land(rw, rh, ground_y, sc)
+    ctx["scenes"] = scenes
+    ctx["cache"] = {}
     ctx["frame"] = vision_new(rw, rh, 3)
     ctx["font"] = scene_load_font(scene_fonts_regular())
     ctx["voice"] = nil              # narration track (mono buffer); drives the mouth when set
@@ -51,7 +52,34 @@ fn render_setup(rw, rh, ground_y, sc):
         ctx["font_bold"] = ctx["font"]
     return ctx
 
-# Draws the frame for time t into ctx["frame"] and returns it.
+fn render_layers(ctx, idx):
+    let sc = {"theme": "day", "props": []}
+    if idx >= 0 and idx < len(ctx["scenes"]):
+        sc = ctx["scenes"][idx]
+    let key = sc["theme"] + "|" + json_encode(sc["props"])
+    if has(ctx["cache"], key):
+        return ctx["cache"][key]
+    let th = scene_theme(sc["theme"])
+    let layers = {"th": th,
+        "sky": scene_make_sky(ctx["w"], ctx["h"], ctx["ground_y"], ctx["sc"], th),
+        "land": scene_make_land(ctx["w"], ctx["h"], ctx["ground_y"], ctx["sc"], th, sc["props"])}
+    ctx["cache"][key] = layers
+    return layers
+
+# 0..1 black overlay: fades in over the first 0.3 s of a scene and out over its last 0.3 s
+fn render_fade(seg, t):
+    let a = 0.0
+    if seg["scene_first"]:
+        let lt = t - seg["t0"]
+        if lt < 0.3:
+            a = 1 - lt / 0.3
+    if seg["scene_last"]:
+        let rem = seg["t1"] - t
+        if rem < 0.3:
+            a = max(a, 1 - rem / 0.3)
+    return project_clamp(a, 0, 1)
+
+# Draws the frame for time t into ctx["frame"] and returns it. `title` shows for the first 3.2 s.
 fn render_frame(ctx, tl, t, frame_no, title):
     let img = ctx["frame"]
     let w = ctx["w"]
@@ -59,19 +87,34 @@ fn render_frame(ctx, tl, t, frame_no, title):
     let ground_y = ctx["ground_y"]
     let sc = ctx["sc"]
     let st = timeline_at(tl, t)
-    canvas_copy_into(img, ctx["sky"])
-    scene_clouds(img, w, ground_y, t, sc)
-    canvas_blit(img, ctx["land"], 0, 0)
+    let seg = st["seg"]
+    let scene_idx = 0
+    if has(seg, "scene"):
+        scene_idx = seg["scene"]
+    let layers = render_layers(ctx, scene_idx)
+    let th = layers["th"]
+    canvas_copy_into(img, layers["sky"])
+    if th["cloud"] != nil:
+        scene_clouds(img, w, ground_y, t, sc, th)
+    canvas_blit(img, layers["land"], 0, 0)
     let j = rig_solve(st["pose"], st["x"], ground_y, st["face"], sc)
     scene_shadow(img, st["x"], ground_y, st["pose"]["lift"], sc)
     let mouth = 0
     if ctx["voice"] != nil:
         mouth = min(1, audio_rms(ctx["voice"], t - 0.025, 0.05) * 4.5)
-    render_figure(img, j, 6.4 * sc, mouth)
-    canvas_vignette(img, 0.32)
-    if title != "" and ctx["font_bold"] != nil:
-        scene_title(img, w, ctx["font_bold"], title, 52)
-    if has(st["seg"], "caption") and ctx["font"] != nil:
-        scene_caption(img, w, h, ctx["font"], st["seg"]["caption"], 30)
+    render_figure(img, j, 6.4 * sc, mouth, th)
+    if th["snow"]:
+        scene_snow(img, w, h, t)
+    canvas_vignette(img, th["vignette"])
+    if title != "" and ctx["font_bold"] != nil and t < 3.2:
+        let ta = 255
+        if t > 2.4:
+            ta = 255 * (1 - (t - 2.4) / 0.8)
+        scene_title(img, w, ctx["font_bold"], title, 52, ta)
+    if has(seg, "caption") and ctx["font"] != nil:
+        scene_caption(img, w, h, ctx["font"], seg["caption"], 30)
+    let fade = render_fade(seg, t)
+    if fade > 0.004:
+        canvas_rect(img, 0, 0, w, h, 0, 0, 0, floor(fade * 255))
     canvas_grain(img, 0.02, frame_no)
     return img

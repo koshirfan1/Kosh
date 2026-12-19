@@ -1,0 +1,190 @@
+# llm.kh — talk to a chat model: Anthropic, OpenAI, Groq, Ollama or any OpenAI-compatible server.
+#
+# Choose with STICKMAN_LLM = "provider" or "provider:model":
+#
+#   anthropic[:model]   ANTHROPIC_API_KEY        (ANTHROPIC_BASE_URL optional)
+#   openai[:model]      OPENAI_API_KEY           (OPENAI_BASE_URL optional)
+#   groq[:model]        GROQ_API_KEY             (GROQ_BASE_URL optional)
+#   ollama[:model]      no key; OLLAMA_BASE_URL, default http://localhost:11434
+#   compat:model        any server that speaks the OpenAI chat API: LLM_BASE_URL (+ LLM_API_KEY if it needs one)
+#
+# STICKMAN_LLM_MODEL overrides the default model of a provider. The built-in default models are only a
+# starting point, because providers rename and retire models: set the model you actually have access to.
+# API keys are read from the environment, sent only in a header and never printed or put in an error message.
+
+let LLM_MAX_REPLY_BYTES = 4194304
+
+fn llm_env(name):
+    let v = env_var(name)
+    if v == nil or v == "":
+        return nil
+    return v
+
+fn llm_fail_config(msg):
+    return {"ok": false, "error": msg}
+
+fn llm_config(spec):
+    let parts = split(spec, ":")
+    let provider = lower(parts[0])
+    let model = ""
+    for i in range(1, len(parts)):
+        if i > 1:
+            model += ":"
+        model += parts[i]
+    if model == "":
+        model = llm_env("STICKMAN_LLM_MODEL")
+    if model == nil:
+        model = ""
+    let cfg = {"ok": true, "error": "", "provider": provider, "model": model, "key": nil, "json_mode": false, "base": ""}
+    if provider == "anthropic":
+        cfg["base"] = llm_env("ANTHROPIC_BASE_URL")
+        if cfg["base"] == nil:
+            cfg["base"] = "https://api.anthropic.com"
+        cfg["key"] = llm_env("ANTHROPIC_API_KEY")
+        if cfg["key"] == nil:
+            return llm_fail_config("ANTHROPIC_API_KEY is not set")
+        if model == "":
+            cfg["model"] = "claude-sonnet-5-5"
+    elif provider == "openai":
+        cfg["base"] = llm_env("OPENAI_BASE_URL")
+        if cfg["base"] == nil:
+            cfg["base"] = "https://api.openai.com"
+        cfg["key"] = llm_env("OPENAI_API_KEY")
+        if cfg["key"] == nil:
+            return llm_fail_config("OPENAI_API_KEY is not set")
+        cfg["json_mode"] = true
+        if model == "":
+            cfg["model"] = "gpt-4o-mini"
+    elif provider == "groq":
+        cfg["base"] = llm_env("GROQ_BASE_URL")
+        if cfg["base"] == nil:
+            cfg["base"] = "https://api.groq.com/openai"
+        cfg["key"] = llm_env("GROQ_API_KEY")
+        if cfg["key"] == nil:
+            return llm_fail_config("GROQ_API_KEY is not set")
+        cfg["json_mode"] = true
+        if model == "":
+            cfg["model"] = "llama-3.3-70b-versatile"
+    elif provider == "ollama":
+        cfg["base"] = llm_env("OLLAMA_BASE_URL")
+        if cfg["base"] == nil:
+            cfg["base"] = "http://localhost:11434"
+        if model == "":
+            cfg["model"] = "llama3.2"
+    elif provider == "compat":
+        cfg["base"] = llm_env("LLM_BASE_URL")
+        if cfg["base"] == nil:
+            return llm_fail_config("compat needs LLM_BASE_URL (for example http://localhost:1234)")
+        cfg["key"] = llm_env("LLM_API_KEY")
+        if model == "":
+            return llm_fail_config("compat needs a model: STICKMAN_LLM=compat:<model>")
+    else:
+        return llm_fail_config("unknown language-model provider '" + provider + "' (use anthropic, openai, groq, ollama or compat)")
+    # one trailing slash is harmless; strip it so paths join cleanly
+    while len(cfg["base"]) > 1 and substring(cfg["base"], len(cfg["base"]) - 1, 1) == "/":
+        cfg["base"] = substring(cfg["base"], 0, len(cfg["base"]) - 1)
+    return cfg
+
+# A provider that has credentials in the environment, or nil. (Ollama is never guessed: ask for it.)
+fn llm_detect():
+    if llm_env("ANTHROPIC_API_KEY") != nil:
+        return "anthropic"
+    if llm_env("OPENAI_API_KEY") != nil:
+        return "openai"
+    if llm_env("GROQ_API_KEY") != nil:
+        return "groq"
+    return nil
+
+# {url, headers, body}: no network, so it can be tested.  messages = [{"role": "user"|"assistant", "content": text}]
+fn llm_build_request(cfg, system, messages, max_tokens):
+    let temp = 0.7
+    let tenv = llm_env("STICKMAN_LLM_TEMPERATURE")
+    let use_temp = true
+    if tenv == "off":
+        use_temp = false
+    elif tenv != nil and num(tenv) != nil:
+        temp = num(tenv)
+    if cfg["provider"] == "anthropic":
+        let body = {"model": cfg["model"], "max_tokens": max_tokens, "system": system, "messages": messages}
+        if use_temp:
+            body["temperature"] = temp
+        return {"url": cfg["base"] + "/v1/messages",
+            "headers": {"x-api-key": cfg["key"], "anthropic-version": "2023-06-01", "content-type": "application/json"},
+            "body": json_encode(body)}
+    let msgs = [{"role": "system", "content": system}]
+    for m in messages:
+        msgs = push(msgs, m)
+    let body = {"model": cfg["model"], "messages": msgs}
+    if use_temp:
+        body["temperature"] = temp
+    if cfg["json_mode"]:
+        body["response_format"] = {"type": "json_object"}
+    let headers = {"content-type": "application/json"}
+    if cfg["key"] != nil:
+        headers["authorization"] = "Bearer " + cfg["key"]
+    return {"url": cfg["base"] + "/v1/chat/completions", "headers": headers, "body": json_encode(body)}
+
+# the message a provider put in an error body, or the first 200 characters of the body
+fn llm_error_text(body):
+    let d = json_decode(body)
+    if type(d) == "map" and type(d["error"]) == "map" and type(d["error"]["message"]) == "string":
+        return utf8_substring(d["error"]["message"], 0, 300)
+    if type(d) == "map" and type(d["error"]) == "string":
+        return utf8_substring(d["error"], 0, 300)
+    return utf8_substring(trim(body), 0, 200)
+
+# {ok, text, truncated, error}
+fn llm_parse_response(cfg, status, body):
+    if status < 200 or status >= 300:
+        return {"ok": false, "text": "", "truncated": false, "error": "HTTP " + str(status) + ": " + llm_error_text(body)}
+    let d = json_decode(body)
+    if type(d) != "map":
+        return {"ok": false, "text": "", "truncated": false, "error": "the reply was not JSON"}
+    let text = ""
+    let truncated = false
+    if cfg["provider"] == "anthropic":
+        if type(d["content"]) == "array":
+            for part in d["content"]:
+                if type(part) == "map" and part["type"] == "text" and type(part["text"]) == "string":
+                    text += part["text"]
+        truncated = (d["stop_reason"] == "max_tokens")
+    else:
+        if type(d["choices"]) == "array" and len(d["choices"]) > 0 and type(d["choices"][0]) == "map":
+            let ch = d["choices"][0]
+            if type(ch["message"]) == "map":
+                let c = ch["message"]["content"]
+                if type(c) == "string":
+                    text = c
+                elif type(c) == "array":
+                    for part in c:
+                        if type(part) == "map" and type(part["text"]) == "string":
+                            text += part["text"]
+            truncated = (ch["finish_reason"] == "length")
+    if text == "":
+        return {"ok": false, "text": "", "truncated": truncated, "error": "the reply contained no text"}
+    return {"ok": true, "text": text, "truncated": truncated, "error": ""}
+
+fn llm_retryable(status):
+    return status == 0 or status == 429 or status == 500 or status == 502 or status == 503 or status == 504 or status == 529
+
+# One chat call with up to two retries on rate limits, server errors and network failures.
+fn llm_chat(cfg, system, messages, max_tokens):
+    if not cfg["ok"]:
+        return {"ok": false, "text": "", "truncated": false, "error": cfg["error"]}
+    http_configure({"timeout_seconds": 240, "connect_timeout_seconds": 10, "max_response_bytes": LLM_MAX_REPLY_BYTES})
+    let req = llm_build_request(cfg, system, messages, max_tokens)
+    let waits = [2, 6]
+    let last = {"ok": false, "text": "", "truncated": false, "error": "no attempt was made"}
+    for attempt in range(3):
+        let r = http_request("POST", req["url"], req["body"], req["headers"])
+        if r["status"] == 0:
+            last = {"ok": false, "text": "", "truncated": false, "error": "network error: " + str(r["error"])}
+        else:
+            last = llm_parse_response(cfg, r["status"], r["body"])
+            if last["ok"]:
+                return last
+        if attempt < 2 and llm_retryable(r["status"]):
+            sleep(waits[attempt])
+        else:
+            return last
+    return last

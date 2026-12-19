@@ -1,0 +1,229 @@
+# tests/fuzz/fuzz_director.kh — a language model's reply is untrusted input. This feeds project_check() and
+# director_extract_json() random, mutated and hostile values and checks the contract:
+#   * nothing ever crashes or hangs;
+#   * whenever a project is ACCEPTED it obeys every hard limit (so the renderer can rely on them), and it
+#     survives being turned into a timeline;
+#   * rejections always say why.
+#
+#   kosh tests/fuzz/fuzz_director.kh [seed] [iterations]
+import "../../examples/stickman/rig.kh"
+import "../../examples/stickman/motion.kh"
+import "../../examples/stickman/project.kh"
+import "../../examples/stickman/scene.kh"
+import "../../examples/stickman/director.kh"
+import "../../examples/stickman/llm.kh"
+
+let seed = 12345
+let iterations = 4000
+if len(argv) > 0:
+    seed = num(argv[0])
+if len(argv) > 1:
+    iterations = num(argv[1])
+let initial_seed = seed
+
+fn rnd():
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return seed / 2147483648
+
+let words = ["walk", "run", "wave", "talk", "jump", "idle", "fly", "day", "night", "snow", "sunset", "tree", "house", "dragon", "", "600", "-5", "abc", "اردو", "a\nb", "x"]
+fn word():
+    return words[floor(rnd() * len(words))]
+
+fn rep(s, n):
+    let out = ""
+    for i in range(n):
+        out += s
+    return out
+
+# a random JSON-like value of bounded size
+fn junk(depth):
+    let k = floor(rnd() * 9)
+    if k == 0:
+        return nil
+    if k == 1:
+        return rnd() < 0.5
+    if k == 2:
+        return floor(rnd() * 2000) - 500
+    if k == 3:
+        return rnd() * 100 - 20
+    if k == 4:
+        return word()
+    if k == 5:
+        return [10 ** 300, -(10 ** 300), 0, 1000000000, 99999999999][floor(rnd() * 5)]
+    if k == 6 and depth < 3:
+        let a = []
+        for i in range(floor(rnd() * 4)):
+            a = push(a, junk(depth + 1))
+        return a
+    if k == 7 and depth < 3:
+        let m = {}
+        for i in range(floor(rnd() * 4)):
+            m[word()] = junk(depth + 1)
+        return m
+    return rep("long text ", floor(rnd() * 60))
+
+fn good_step():
+    let acts = ["idle", "walk", "run", "wave", "talk", "jump"]
+    let a = acts[floor(rnd() * 6)]
+    let s = {"act": a}
+    if a == "walk" or a == "run":
+        s["to"] = floor(rnd() * 1300)
+    else:
+        s["dur"] = rnd() * 5
+    if rnd() < 0.6:
+        s["say"] = "Sentence number " + str(floor(rnd() * 100)) + " is being spoken."
+    return s
+
+fn good_scene():
+    let themes = ["day", "sunset", "night", "snow"]
+    let steps = []
+    for i in range(1 + floor(rnd() * 5)):
+        steps = push(steps, good_step())
+    let props = []
+    for i in range(floor(rnd() * 5)):
+        props = push(props, {"type": ["tree", "pine", "house", "rock", "bush", "flower"][floor(rnd() * 6)], "x": floor(rnd() * 1300), "scale": rnd() * 3})
+    return {"theme": themes[floor(rnd() * 4)], "props": props, "start_x": floor(rnd() * 1300), "steps": steps}
+
+fn good_project():
+    let scenes = []
+    for i in range(1 + floor(rnd() * 5)):
+        scenes = push(scenes, good_scene())
+    return {"title": "Fuzz film", "scenes": scenes}
+
+# damage a project in a random place
+fn mutate(p):
+    let n = 1 + floor(rnd() * 3)
+    for i in range(n):
+        let k = floor(rnd() * 7)
+        let scenes = p["scenes"]
+        if type(scenes) != "array" or len(scenes) == 0:
+            return p
+        let sc = scenes[floor(rnd() * len(scenes))]
+        if type(sc) != "map":
+            continue
+        if k == 0:
+            sc[word()] = junk(0)
+        elif k == 1 and type(sc["steps"]) == "array" and len(sc["steps"]) > 0:
+            let st = sc["steps"][floor(rnd() * len(sc["steps"]))]
+            if type(st) == "map":
+                st[word()] = junk(0)
+        elif k == 2:
+            sc["steps"] = junk(0)
+        elif k == 3:
+            p["scenes"] = push(p["scenes"], junk(0))
+        elif k == 4 and type(sc["steps"]) == "array":
+            for j in range(floor(rnd() * 100)):
+                sc["steps"] = push(sc["steps"], good_step())
+        elif k == 5:
+            p["title"] = junk(0)
+        else:
+            sc["props"] = junk(0)
+    return p
+
+fn has_control(s):
+    for c in chars(s):
+        let o = ord(c)
+        if o < 32 or o == 127:
+            return true
+    return false
+
+# every promise project_check makes about an accepted project
+fn invariants_hold(p):
+    if type(p) != "map" or type(p["title"]) != "string" or utf8_len(p["title"]) > PROJECT_MAX_TITLE or p["title"] == "":
+        return "title"
+    if has_control(p["title"]):
+        return "title control chars"
+    if type(p["scenes"]) != "array" or len(p["scenes"]) < 1 or len(p["scenes"]) > PROJECT_MAX_SCENES:
+        return "scene count"
+    let steps = 0
+    let say_total = 0
+    for sc in p["scenes"]:
+        if not project_in(PROJECT_THEMES, sc["theme"]):
+            return "theme"
+        if len(sc["props"]) > PROJECT_MAX_PROPS:
+            return "prop count"
+        if sc["start_x"] < PROJECT_X_MIN or sc["start_x"] > PROJECT_X_MAX:
+            return "start_x"
+        for pr in sc["props"]:
+            if not project_in(PROJECT_PROPS, pr["type"]) or pr["x"] < 20 or pr["x"] > 1260 or pr["scale"] < 0.5 or pr["scale"] > 2.0:
+                return "prop"
+        if len(sc["steps"]) < 1:
+            return "empty scene"
+        for st in sc["steps"]:
+            steps += 1
+            if not project_in(PROJECT_ACTS, st["act"]):
+                return "act"
+            if st["act"] == "walk" or st["act"] == "run":
+                if type(st["to"]) != "number" or st["to"] < PROJECT_X_MIN or st["to"] > PROJECT_X_MAX:
+                    return "to"
+            else:
+                if type(st["dur"]) != "number" or st["dur"] < 0.2 or st["dur"] > 20:
+                    return "dur"
+            if has(st, "dx") and (st["act"] != "jump" or st["dx"] < -300 or st["dx"] > 300):
+                return "dx"
+            if has(st, "say"):
+                if type(st["say"]) != "string" or st["say"] == "" or utf8_len(st["say"]) > PROJECT_MAX_SAY or has_control(st["say"]):
+                    return "say"
+                say_total += utf8_len(st["say"])
+            if has(st, "caption") and (type(st["caption"]) != "string" or utf8_len(st["caption"]) > PROJECT_MAX_CAPTION or has_control(st["caption"])):
+                return "caption"
+    if steps > PROJECT_MAX_STEPS:
+        return "step count"
+    if say_total > PROJECT_MAX_SAY_TOTAL:
+        return "say total"
+    return ""
+
+let accepted = 0
+let rejected = 0
+for it in range(iterations):
+    let k = floor(rnd() * 5)
+    let raw = nil
+    if k == 0:
+        raw = junk(0)
+    elif k == 1:
+        raw = {"title": junk(0), "scenes": junk(0)}
+    elif k == 2:
+        raw = good_project()
+    else:
+        raw = mutate(good_project())
+    let r = project_check(raw)
+    if r["ok"]:
+        accepted += 1
+        let bad = invariants_hold(r["project"])
+        if bad != "":
+            print "INVARIANT BROKEN (" + bad + ") seed=" + str(initial_seed) + " iteration=" + str(it)
+            print json_encode(r["project"])
+            exit(1)
+        # downstream must cope with whatever was accepted
+        let flat = project_segments(r["project"])
+        let tl = timeline_build(flat["segs"], 140)
+        if tl["total"] <= 0 or len(tl["segs"]) != len(flat["segs"]):
+            print "TIMELINE BROKEN seed=" + str(initial_seed) + " iteration=" + str(it)
+            exit(1)
+        for sc in flat["scenes"]:
+            scene_theme(sc["theme"])
+    else:
+        rejected += 1
+        if len(r["errors"]) == 0 or r["project"] != nil:
+            print "REJECTION WITHOUT A REASON seed=" + str(initial_seed) + " iteration=" + str(it)
+            exit(1)
+    # the extractor must survive any text
+    let text = ""
+    let parts = floor(rnd() * 6)
+    for i in range(parts):
+        let pick = floor(rnd() * 6)
+        if pick == 0:
+            text += "{"
+        elif pick == 1:
+            text += "}"
+        elif pick == 2:
+            text += json_encode(junk(1))
+        elif pick == 3:
+            text += "```json\n"
+        elif pick == 4:
+            text += word()
+        else:
+            text += "\"" + word() + "\": "
+    director_extract_json(text)
+    director_problem_message([word(), word()], rnd() < 0.5)
+print "fuzz_director: " + str(iterations) + " replies (" + str(accepted) + " accepted, " + str(rejected) + " rejected), contract held (seed=" + str(initial_seed) + ")"

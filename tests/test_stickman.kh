@@ -4,6 +4,7 @@
 import "../packages/test/test.kh"
 import "../examples/stickman/rig.kh"
 import "../examples/stickman/motion.kh"
+import "../examples/stickman/project.kh"
 import "../examples/stickman/scene.kh"
 import "../examples/stickman/render.kh"
 import "../examples/stickman/video.kh"
@@ -136,7 +137,7 @@ let tl3 = timeline_build([{"act": "idle", "dur": 1.0}], 100)
 t = test_nil(t, "soundtrack without narration has no voice track", sound_soundtrack(tl3)["voice"])
 
 # ── frames and fonts ──────────────────────────────────────────────────
-let rc = render_setup(320, 180, 148, 0.3)
+let rc = render_setup(320, 180, 148, 0.3, [{"theme": "day", "props": []}])
 t = test_eq(t, "render_setup: frame buffer has the right size", rc["frame"]["width"], 320)
 let tl4 = timeline_build([{"act": "walk", "to": 250, "say": "A caption that is long enough to need wrapping onto two lines for sure", "audio_dur": 1.0}], 40)
 let im = render_frame(rc, tl4, 0.5, 1, "TITLE")
